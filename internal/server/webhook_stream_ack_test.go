@@ -1464,3 +1464,58 @@ func TestRelay_TakeoverMidFrame(t *testing.T) {
 	cancel()
 	<-doneB
 }
+
+// TestWebhookStream_IdleHTTP2StreamSurvivesWriteDeadline guards the 0.30.0
+// regression where every idle SSE stream served over HTTP/2 was reset about
+// one write deadline after its last write. writeSSE set a per-chunk write
+// deadline and never cleared it; Go's HTTP/2 server resets a stream whose
+// write deadline passes even when nothing is being written, so with the
+// heartbeat (15 s) longer than the deadline (10 s) clients saw
+// "stream error: INTERNAL_ERROR" and reconnected every ~12 s. HTTP/1.1 only
+// applies the deadline to writes, which is why the plain-HTTP tests missed it.
+func TestWebhookStream_IdleHTTP2StreamSurvivesWriteDeadline(t *testing.T) {
+	for _, mode := range []struct{ name, query string }{
+		{"plain", "?from=new"},
+		{"client ack", "?from=new&durable=idle-h2&ack=client&raw=1"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			a, h, secret := newLargeWebhookTestAPI(t)
+			a.webhooks.writeTimeout = 500 * time.Millisecond
+			sess := adminSession()
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				a.handleWebhookStream(w, r.WithContext(auth.NewContextWithSession(r.Context(), sess)))
+			}))
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+mode.query, nil)
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.ProtoMajor != 2 {
+				t.Fatalf("stream served over %s, want HTTP/2", resp.Proto)
+			}
+			events := sseEvents(resp.Body)
+			if mode.query != "?from=new" {
+				if ev := nextEvent(t, events, 5*time.Second); ev.event != webhook.EventSession {
+					t.Fatalf("first event %q, want %q", ev.event, webhook.EventSession)
+				}
+			}
+
+			// Stay idle for several write deadlines (but well under the 15 s
+			// heartbeat). The stream must not be reset meanwhile.
+			expectNoEvent(t, events, 5*a.webhooks.writeTimeout)
+
+			postDelivery(t, h, secret, "push", "d-idle-h2", `{"ref":"refs/heads/main"}`)
+			ev := nextEvent(t, events, 5*time.Second)
+			if !strings.Contains(ev.data, "d-idle-h2") {
+				t.Fatalf("event after idle period = %+v, want delivery d-idle-h2", ev)
+			}
+		})
+	}
+}

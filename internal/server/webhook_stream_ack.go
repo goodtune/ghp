@@ -365,6 +365,12 @@ func (a *API) writeSSE(ctx context.Context, w io.Writer, rc *http.ResponseContro
 			return err
 		}
 	}
+	// Clear the deadline once the frame is out. Left set, it keeps running
+	// while the stream sits idle between events, and Go's HTTP/2 server
+	// resets a stream whose write deadline passes even when nothing is
+	// being written: with the heartbeat longer than the deadline, every
+	// idle HTTP/2 stream was reset one deadline after its last write.
+	_ = rc.SetWriteDeadline(time.Time{})
 	return nil
 }
 
