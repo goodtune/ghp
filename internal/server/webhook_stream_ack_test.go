@@ -693,6 +693,28 @@ func newLargeWebhookTestAPI(t *testing.T) (*API, *webhook.Handler, []byte) {
 	return a, webhook.NewHandler(bus, secrets, cfg.MaxPayloadBytes, a.logger), secret
 }
 
+// pinSendBuffer fixes the send buffer of each accepted server socket at
+// testSendBuffer. Left to the kernel, Linux autotunes it up to tcp_wmem's
+// maximum (4 MiB on CI) and wakes a blocked writer only once a large part of
+// it has drained, so a single 64 KiB chunk write to a reader taking
+// ~1.6 MiB/s blocked for 0.65-1 s and now and then ran past a 1 s chunk
+// deadline although the reader never stopped. A fixed buffer keeps that
+// wake-up granularity well under the deadline, so the test measures the
+// server's progress-based deadline rather than the kernel's buffer sizing.
+func pinSendBuffer(l net.Listener) net.Listener { return sendBufferListener{l} }
+
+const testSendBuffer = 256 << 10
+
+type sendBufferListener struct{ net.Listener }
+
+func (l sendBufferListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(testSendBuffer)
+	}
+	return c, err
+}
+
 // Round 2, finding 1: the write deadline follows progress, not the frame.
 func TestWebhookStream_SlowReaderLargeEvent(t *testing.T) {
 	a, h, secret := newLargeWebhookTestAPI(t)
@@ -704,7 +726,7 @@ func TestWebhookStream_SlowReaderLargeEvent(t *testing.T) {
 
 	for _, mode := range []string{"from=all", "from=all&durable=slow-plain", "from=all&durable=slow-ca&ack=client&raw=1"} {
 		t.Run(mode, func(t *testing.T) {
-			srv, waitExited := streamTestServer(t, a, adminSession())
+			srv, waitExited := streamTestServerOn(t, a, adminSession(), pinSendBuffer)
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"?"+mode, nil)
