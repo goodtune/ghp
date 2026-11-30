@@ -455,7 +455,7 @@ func (a *API) handleWebhookStream(w http.ResponseWriter, r *http.Request) {
 		if clientAck {
 			// Pending before the event is written: the client may ack as
 			// soon as it reads it.
-			sess.setPending(env.Sequence, msg)
+			sess.setPending(env.Sequence, msg, sub)
 		}
 		if werr := a.writeSSE(ctx, w, rc, fmt.Appendf(nil, "id: %d\nevent: %s\ndata: %s\n\n", env.Sequence, sseEventName(env.Event), data)); werr != nil {
 			frameCut = errors.Is(werr, errFrameCut)

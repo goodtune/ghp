@@ -525,3 +525,53 @@ func TestBus_DurableCancelledNextDoesNotStrandDelivery(t *testing.T) {
 		}
 	}
 }
+
+// A durable Nak is confirmed by the server before Nak returns, so a pull
+// sent afterwards is served the Nak'd message ahead of the next one. A
+// fire-and-forget jetstream.Msg.Nak loses this race now and then: the
+// server handles acks and pull requests on separate goroutines. A
+// client-ack stream that takes over a durable relies on it to keep order.
+func TestSubscription_NakConfirmedBeforeNextPull(t *testing.T) {
+	b := newTestBus(t)
+	ctx := context.Background()
+	subj := Subject(b.SubjectPrefix(), SubjectParts{Event: "ping"})
+	// The race is lost in well under 1% of rounds with an unconfirmed
+	// Nak, so run enough rounds to make a regression all but certain.
+	const rounds = 500
+	for i := range rounds {
+		first := publishTest(t, b, subj, fmt.Sprintf("nak-a-%d", i), "ping")
+		publishTest(t, b, subj, fmt.Sprintf("nak-b-%d", i), "ping")
+		durable := fmt.Sprintf("nak-order-%d", i)
+		opts := SubscribeOptions{Durable: durable, StartSeq: first, Filter: subj}
+		sub, err := b.Subscribe(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, m, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.Sequence != first {
+			t.Fatalf("round %d: first delivery seq %d, want %d", i, env.Sequence, first)
+		}
+		if err := sub.Nak(m); err != nil {
+			t.Fatalf("round %d: Nak: %v", i, err)
+		}
+		sub.Close()
+		next, err := b.Subscribe(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, _, err = next.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.Sequence != first {
+			t.Fatalf("round %d: after Nak the next pull got seq %d, want the Nak'd %d", i, env.Sequence, first)
+		}
+		next.Close()
+		if err := b.stream.DeleteConsumer(ctx, SanitizeToken(durable)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
