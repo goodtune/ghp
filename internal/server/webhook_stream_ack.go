@@ -73,6 +73,8 @@ type streamAckSession struct {
 	mu         sync.Mutex
 	pendingSeq uint64
 	pendingMsg jetstream.Msg
+	// pendingSub is the subscription pendingMsg came from; it Naks it.
+	pendingSub *webhook.Subscription
 	// lastSeq and lastResolution remember how the most recent delivery
 	// left the pending slot ("acked" or "released"), so a repeated or late
 	// ack can be answered precisely.
@@ -98,21 +100,22 @@ func (s *streamAckSession) resolution(seq uint64) string {
 	return ""
 }
 
-func (s *streamAckSession) setPending(seq uint64, m jetstream.Msg) {
+func (s *streamAckSession) setPending(seq uint64, m jetstream.Msg, sub *webhook.Subscription) {
 	s.mu.Lock()
-	s.pendingSeq, s.pendingMsg = seq, m
+	s.pendingSeq, s.pendingMsg, s.pendingSub = seq, m, sub
 	s.mu.Unlock()
 }
 
-// takePending removes and returns the pending delivery, or nil when there is
-// none. Whoever takes it (the ack handler or the stream on disconnect) owns
-// resolving it, so a delivery is never both acked and Nak'd.
-func (s *streamAckSession) takePending() jetstream.Msg {
+// takePending removes and returns the pending delivery and its
+// subscription, or nil when there is none. Whoever takes it (the ack
+// handler or the stream on disconnect) owns resolving it, so a delivery is
+// never both acked and Nak'd.
+func (s *streamAckSession) takePending() (jetstream.Msg, *webhook.Subscription) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := s.pendingMsg
-	s.pendingSeq, s.pendingMsg = 0, nil
-	return m
+	m, sub := s.pendingMsg, s.pendingSub
+	s.pendingSeq, s.pendingMsg, s.pendingSub = 0, nil, nil
+	return m, sub
 }
 
 // takeIfSeq takes the pending delivery only when it has sequence seq.
@@ -123,7 +126,7 @@ func (s *streamAckSession) takeIfSeq(seq uint64) jetstream.Msg {
 		return nil
 	}
 	m := s.pendingMsg
-	s.pendingSeq, s.pendingMsg = 0, nil
+	s.pendingSeq, s.pendingMsg, s.pendingSub = 0, nil, nil
 	return m
 }
 
@@ -365,6 +368,12 @@ func (a *API) writeSSE(ctx context.Context, w io.Writer, rc *http.ResponseContro
 			return err
 		}
 	}
+	// Clear the deadline once the frame is out. Left set, it keeps running
+	// while the stream sits idle between events, and Go's HTTP/2 server
+	// resets a stream whose write deadline passes even when nothing is
+	// being written: with the heartbeat longer than the deadline, every
+	// idle HTTP/2 stream was reset one deadline after its last write.
+	_ = rc.SetWriteDeadline(time.Time{})
 	return nil
 }
 
@@ -403,9 +412,12 @@ func (a *API) respondEvicted(w http.ResponseWriter, rc *http.ResponseController,
 }
 
 // nakPending Naks the session's pending delivery, if the client has not
-// acknowledged it, and records why.
+// acknowledged it, and records why. The Nak is confirmed by the server
+// before nakPending returns (see webhook.Subscription.Nak), so a session
+// that takes over the durable once this handler has finished is redelivered
+// the released delivery ahead of the next one.
 func (a *API) nakPending(sess *streamAckSession, seq uint64) {
-	m := sess.takePending()
+	m, sub := sess.takePending()
 	if m == nil {
 		return
 	}
@@ -417,7 +429,7 @@ func (a *API) nakPending(sess *streamAckSession, seq uint64) {
 	case a.ctx != nil && a.ctx.Err() != nil:
 		result = "nak_shutdown"
 	}
-	if err := m.Nak(); err != nil {
+	if err := sub.Nak(m); err != nil {
 		a.logger.Warn("webhook_stream_nak_failed", "seq", seq, "error", err)
 	}
 	metrics.WebhookStreamAckTotal.WithLabelValues(result).Inc()

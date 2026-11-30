@@ -362,8 +362,15 @@ const (
 type Subscription struct {
 	msgs    jetstream.MessagesContext // ephemeral
 	cons    jetstream.Consumer        // durable
+	nc      *nats.Conn                // durable: carries confirmed Naks
 	durable bool
 }
+
+// nakTimeout bounds the wait for the server to confirm a Nak.
+const nakTimeout = 5 * time.Second
+
+// nakBody is the JetStream negative acknowledgement (no redelivery delay).
+var nakBody = []byte("-NAK")
 
 // Next blocks until the next delivery is available or ctx is done.
 func (s *Subscription) Next(ctx context.Context) (*Envelope, jetstream.Msg, error) {
@@ -392,7 +399,7 @@ func (s *Subscription) Next(ctx context.Context) (*Envelope, jetstream.Msg, erro
 				if cerr := ctx.Err(); cerr != nil {
 					// The caller has gone; hand the message straight
 					// back for immediate redelivery.
-					_ = m.Nak()
+					_ = s.Nak(m)
 					return nil, nil, cerr
 				}
 				break
@@ -430,11 +437,30 @@ func (s *Subscription) Ack(m jetstream.Msg) error {
 // Nak returns a durable delivery to the stream for immediate redelivery.
 // Call it when the message could not be handed to the subscriber (e.g. the
 // client disconnected mid-write) so it does not sit pending for AckWait.
+//
+// The Nak is confirmed: it is sent as a request on the message's ack
+// subject and Nak returns only once the server has replied, which it does
+// after it has put the message on the consumer's redelivery queue.
+// jetstream.Msg.Nak only publishes the Nak, and the server handles acks
+// and pull requests on separate goroutines (consumer.processInboundAcks
+// and processInboundNextMsgReqs), so a pull sent after a published Nak can
+// be served first and get the next message ahead of the Nak'd one. A
+// client-ack stream that takes over a durable must get the released
+// delivery first, so its predecessor's Nak must have landed before it
+// pulls.
+//
+// The message's own ack state is not updated, so the caller must not ack
+// or Nak m again.
 func (s *Subscription) Nak(m jetstream.Msg) error {
 	if !s.durable || m == nil {
 		return nil
 	}
-	return m.Nak()
+	ctx, cancel := context.WithTimeout(context.Background(), nakTimeout)
+	defer cancel()
+	if _, err := s.nc.RequestWithContext(ctx, m.Reply(), nakBody); err != nil {
+		return fmt.Errorf("nak: %w", err)
+	}
+	return nil
 }
 
 // Close stops the iterator.
@@ -511,7 +537,7 @@ func (b *Bus) Subscribe(ctx context.Context, opts SubscribeOptions) (*Subscripti
 		return nil, err
 	}
 	if opts.Durable != "" {
-		return &Subscription{cons: cons, durable: true}, nil
+		return &Subscription{cons: cons, nc: b.nc, durable: true}, nil
 	}
 	msgs, err := cons.Messages(jetstream.PullMaxMessages(64))
 	if err != nil {

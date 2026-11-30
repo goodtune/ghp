@@ -219,7 +219,9 @@ at once. If ghp itself dies, JetStream redelivers after the ack timeout.
 Events are written in 64 KiB chunks, and the 10-second write deadline is
 reset before each chunk. A slow client that keeps reading receives an event
 of any size; a client that stops reading for 10 seconds is cut off, and its
-pending delivery is Nak'd. This applies to every stream mode.
+pending delivery is Nak'd. The deadline covers writes only and is cleared
+once an event is written, so an idle stream stays open between events and
+heartbeats. This applies to every stream mode, over HTTP/1.1 and HTTP/2.
 
 The stream response carries the header `GHP-Webhook-Client-Ack: 1`. A
 client must check it before it reads events: an older server ignores
