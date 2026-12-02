@@ -83,7 +83,7 @@ The stages are:
 | `cache_lookup` | Checking whether a git request targets a cache-enabled repository (always `token_type="unknown"`) |
 | `forward_proxy_selection` | Selecting the upstream forward proxy for the outbound request |
 | `enterprise_exception` | Evaluating enterprise access restriction exceptions |
-| `request_body_read` | Reading the client's `/graphql` request body before analysis (scoped tokens only). This includes the time the client takes to upload the body |
+| `request_body_read` | Reading the client's request body before analysis: the `/graphql` body, and the Git LFS batch body on `github.com` (scoped tokens only). This includes the time the client takes to upload the body |
 | `request_build` | Building the outbound request: URL, request copy and header copy |
 | `pipeline_other` | Not timed directly: `total` minus the sum of the other stages for the same request. Recorded for `ghx_`/`gha_` and passthrough requests on the API handler |
 
@@ -315,7 +315,7 @@ configuration details.
 | Metric | Type | Description |
 |--------|------|-------------|
 | `ghp_codeload_redirect_total` | Counter | codeload.github.com archive requests handled by the codeload handler (labels: `owner`, `repo`, `archive`, `result`) |
-| `ghp_passthrough_scope_denied_total` | Counter | Scoped client-token requests denied on the `github.com` and `codeload.github.com` virtual hosts (labels: `vhost`, `reason` = `unmapped`, `repo`, `permission`) |
+| `ghp_passthrough_scope_denied_total` | Counter | Scoped client-token requests denied on the `github.com` and `codeload.github.com` virtual hosts (labels: `vhost`, `reason` = `unmapped`, `repo`, `permission`). A Git LFS batch call whose body is too large or names no known operation counts as `unmapped` |
 
 The `archive` label is one of `tar.gz`, `zip`, `legacy.tar.gz`, or
 `legacy.zip`. The `result` label is `redirect` (302 to the configured

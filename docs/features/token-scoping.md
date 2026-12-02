@@ -260,6 +260,10 @@ applies the same repository allowlist and permission checks as on the API.
 |---|---|---|---|
 | `github.com` | `/{owner}/{repo}.git/info/refs?service=git-upload-pack`, `/{owner}/{repo}.git/git-upload-pack` | GET, POST | `contents:read` |
 | `github.com` | `/{owner}/{repo}.git/info/refs?service=git-receive-pack`, `/{owner}/{repo}.git/git-receive-pack` | GET, POST | `contents:write` |
+| `github.com` | `/{owner}/{repo}.git/info/lfs/objects/batch` with `"operation": "download"` | POST | `contents:read` |
+| `github.com` | `/{owner}/{repo}.git/info/lfs/objects/batch` with `"operation": "upload"` | POST | `contents:write` |
+| `github.com` | `/{owner}/{repo}.git/info/lfs/locks` | GET, HEAD | `contents:read` |
+| `github.com` | `/{owner}/{repo}.git/info/lfs/locks`, `.../locks/verify`, `.../locks/{id}/unlock` | POST | `contents:write` |
 | `github.com` | `/{owner}/{repo}/archive/...` | GET, HEAD | `contents:read` |
 | `github.com` | `/{owner}/{repo}/releases/download/...` | GET, HEAD | `contents:read` |
 | `codeload.github.com` | `/{owner}/{repo}/{tar.gz,zip,legacy.tar.gz,legacy.zip}/{ref}` | GET, HEAD | `contents:read` |
@@ -272,9 +276,10 @@ If a scoped token sends any other request to these hosts, GHP denies it with
 and web pages. The denial applies even to a token that has only a repository
 restriction, because GHP cannot prove that an unmapped path stays inside the
 allowlist. Open-scoped tokens and requests without a GHP token are not
-changed. On `codeload.github.com` and `lfs.github.com`, GHP always replaces a
-GHP token with the real credential, so a `ghx_` or `gha_` token never goes to
-GitHub.
+changed. The LFS batch call on `github.com` is decided by the `operation` in
+its body; see [Git LFS](../how-it-works.md#git-lfs) for how the body is read.
+On `codeload.github.com` and `lfs.github.com`, GHP always replaces a GHP token
+with the real credential, so a `ghx_` or `gha_` token never goes to GitHub.
 
 Git LFS clients normally send `lfs.github.com` the one-off `Authorization`
 header from GitHub's batch response, not a GHP token. GHP forwards those
