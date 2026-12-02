@@ -875,6 +875,7 @@ func TestObserveDecision_Vhost(t *testing.T) {
 		{"api", WithVhost(context.Background(), VhostAPI), "api"},
 		{"web", WithVhost(context.Background(), VhostWeb), "web"},
 		{"codeload", WithVhost(context.Background(), VhostCodeload), "codeload"},
+		{"lfs", WithVhost(context.Background(), VhostLFS), "lfs"},
 		{"management", WithVhost(context.Background(), VhostManagement), "management"},
 		{"copilot", WithVhost(context.Background(), VhostCopilot), "copilot"},
 		{"no vhost on context", context.Background(), "unknown"},

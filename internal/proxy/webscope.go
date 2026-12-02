@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -41,6 +42,33 @@ func CodeloadScope(method, path, _ string) (repo, permission, level string) {
 		return repo, "", ""
 	}
 	return repoPrefix(path), "", ""
+}
+
+// lfsObjectRe matches Git LFS object paths on the lfs.github.com virtual
+// host: /<owner>/<repo>/objects/<oid> and /<owner>/<repo>/objects/<oid>/verify.
+// The oid is a lower-case SHA-256 hex digest, as the Git LFS spec defines it.
+var lfsObjectRe = regexp.MustCompile(`^/([^/]+)/([^/]+)/objects/([0-9a-f]{64})(/verify)?$`)
+
+// LFSScope maps a request on the lfs.github.com virtual host to the
+// repository, permission and level it needs (goodtune/ghp#388). Verifying
+// (POST .../verify) and uploading (PUT) an object need contents:write, the
+// same rule as git push; downloading (GET/HEAD) needs contents:read. Every
+// other request is unmapped and denied for scoped tokens.
+func LFSScope(method, path, _ string) (repo, permission, level string) {
+	m := lfsObjectRe.FindStringSubmatch(path)
+	if m == nil {
+		return repoPrefix(path), "", ""
+	}
+	repo = m[1] + "/" + m[2]
+	switch {
+	case m[4] != "" && method == http.MethodPost:
+		return repo, "contents", "write"
+	case m[4] == "" && method == http.MethodPut:
+		return repo, "contents", "write"
+	case m[4] == "" && (method == http.MethodGet || method == http.MethodHead):
+		return repo, "contents", "read"
+	}
+	return repo, "", ""
 }
 
 // repoPrefix returns "owner/name" from the first two path segments, or "".
