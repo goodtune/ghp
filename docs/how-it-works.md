@@ -42,8 +42,22 @@ ghp serves several distinct roles depending on which hostname the request arrive
 | `api.github.com` | **API proxy** — validates tokens, enforces scopes, injects credentials, logs every request |
 | `github.com` | **Git passthrough** — proxy for `git clone`, `git push`, archive and release downloads with token interception; scoped tokens are checked and unmapped paths are denied (see [Token Scoping](features/token-scoping.md#githubcom-and-codeloadgithubcom)) |
 | `codeload.github.com` | **Codeload redirect/passthrough** — optionally redirects repo archive downloads to a caching mirror (see [Codeload Redirect](features/codeload.md)); passthrough otherwise. Client tokens are resolved and scoped tokens are checked before the redirect or forward |
+| `lfs.github.com` | **Git LFS passthrough** — forwards Git LFS object transfer actions (such as verify) that GitHub's batch API hands back. Requests carrying GitHub's one-off credential pass unchanged; client tokens are resolved and scoped tokens are checked by repository (see [Token Scoping](features/token-scoping.md#githubcom-and-codeloadgithubcom)) |
 | `*.githubcopilot.com` | **Copilot passthrough** — forwards Copilot traffic transparently; all requests are logged |
 | Your management host | **Dashboard** — web UI, GitHub OAuth login (web), CLI device-authorization endpoints, token management API |
+
+### Hostname aliases
+
+GitHub publishes `lfs.github.com` as a DNS CNAME for `api.github.com`. A
+machine that resolves `api.github.com` to ghp (through DNS or a hosts file)
+therefore sends `lfs.github.com` to ghp too, even if nobody configured it.
+ghp serves it so that Git LFS keeps working. The certificate must include the
+name (see [Deployment](admin/deployment.md#tls-certificates)).
+
+`www.github.com` and `gist.github.com` are CNAMEs for `github.com`. When
+`github.com` is redirected through DNS rather than a hosts file, they reach
+ghp too. ghp does not serve them; they get `404`. No other GitHub hostname was
+found to be a CNAME for `api.github.com` (checked December 2026).
 
 In TLS mode (recommended for production), ghp terminates TLS directly and uses
 SNI to select the correct certificate for each hostname. In plain HTTP mode

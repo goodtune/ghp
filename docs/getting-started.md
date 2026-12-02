@@ -3,6 +3,9 @@
 This guide is for users who need to create tokens and configure agents. It
 assumes your administrator has already deployed ghp and configured DNS so that
 `api.github.com` and `github.com` resolve to the proxy on your network.
+`lfs.github.com` is a CNAME for `api.github.com`, so Git LFS traffic reaches
+the proxy too; the proxy's certificate must include that name, or Git LFS
+pushes fail with a certificate error.
 
 ## Create a Token
 

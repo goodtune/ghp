@@ -26,7 +26,7 @@ Scrape the metrics endpoint at `http(s)://<ghp-server>:9136/metrics` (HTTPS when
 | `ghp_client_request_total` | Counter | Requests by originating client (labels: `client`, `backend`, `token_type`, `status`) |
 
 The `backend` label distinguishes traffic by virtualhost: `api.github.com`,
-`github.com`, `codeload.github.com`, `copilot`, or `management`.
+`github.com`, `codeload.github.com`, `lfs.github.com`, `copilot`, or `management`.
 
 The `client` label on `ghp_client_request_total` is the source IP of the
 request, so operators can spot a host generating disproportionate traffic.
@@ -133,6 +133,7 @@ received the request:
 | `api` | `api.github.com` |
 | `web` | `github.com` |
 | `codeload` | `codeload.github.com` |
+| `lfs` | `lfs.github.com` |
 | `management` | The management host (web UI and its `/api/v3/` and `/api/graphql` paths) |
 | `copilot` | `*.githubcopilot.com` (only `forward_proxy_selection` samples) |
 | `unknown` | No inbound request, for example a background control-plane call |
@@ -153,7 +154,7 @@ histogram_quantile(0.95,
     match an exact label set must add `vhost`.
 
 The `vhost` label on `ghp_passthrough_scope_denied_total` uses host names
-(`github.com`, `codeload.github.com`), not these short values.
+(`github.com`, `codeload.github.com`, `lfs.github.com`), not these short values.
 
 A stage that does not run on a code path records no sample. The histogram
 never contains hard-coded zero durations.

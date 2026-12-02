@@ -64,6 +64,12 @@ values from the config file.
 | `GHP_TLS_KEY_FILE` | Path to TLS private key file (single-cert convenience) | |
 | `GHP_TLS_MIN_VERSION` | Minimum TLS version: `1.2` or `1.3` | `1.2` |
 
+The serving certificate must cover every hostname ghp serves, including
+`lfs.github.com`: it is a CNAME for `api.github.com`, so Git LFS clients that
+route `api.github.com` to ghp reach ghp for it too. The ghp server itself must
+resolve `lfs.github.com` to GitHub, not to itself. See
+[Deployment](deployment.md#tls-certificates).
+
 ### Tokens
 
 | Variable | Description | Default |
