@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -103,7 +105,7 @@ func NewScopedPassthroughHandler(inner http.Handler, enforcer ScopeEnforcer, res
 	if len(cfg) > 0 {
 		blockCfg = cfg[0]
 	}
-	return newScopedWebHandler(backend.GitHub, GitHubWebScope, inner, enforcer, resolver, ur, enterprise, logger, blockCfg)
+	return newScopedWebHandler(backend.GitHub, GitHubWebScope, githubWebBodyScope, inner, enforcer, resolver, ur, enterprise, logger, blockCfg)
 }
 
 // NewScopedCodeloadHandler wraps the codeload.github.com handler with the
@@ -114,7 +116,7 @@ func NewScopedPassthroughHandler(inner http.Handler, enforcer ScopeEnforcer, res
 // the repository in the allowlist and contents:read; any other path is
 // denied. The enterprise and border policies are not applied here.
 func NewScopedCodeloadHandler(inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, logger *slog.Logger) http.Handler {
-	return newScopedWebHandler(backend.Codeload, CodeloadScope, inner, enforcer, resolver, ur, nil, logger, nil)
+	return newScopedWebHandler(backend.Codeload, CodeloadScope, nil, inner, enforcer, resolver, ur, nil, logger, nil)
 }
 
 // NewScopedLFSHandler wraps the lfs.github.com passthrough with the same
@@ -126,16 +128,35 @@ func NewScopedCodeloadHandler(inner http.Handler, enforcer ScopeEnforcer, resolv
 // contents permissions on the repository in the path; anything else is
 // denied. The enterprise policy is not applied, as on codeload.
 func NewScopedLFSHandler(inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, logger *slog.Logger, cfg *config.Config) http.Handler {
-	return newScopedWebHandler(backend.LFS, LFSScope, inner, enforcer, resolver, ur, nil, logger, cfg)
+	return newScopedWebHandler(backend.LFS, LFSScope, nil, inner, enforcer, resolver, ur, nil, logger, cfg)
 }
 
 // webScopeMapper maps a request to the repository, permission and level it
 // needs. An empty permission means the request is not mapped.
 type webScopeMapper func(method, path, query string) (repo, permission, level string)
 
+// webBodyScope maps requests whose permission depends on their body. For a
+// scoped client token and a request that match accepts, the handler reads
+// up to limit bytes of the body, maps them with mapBody, and restores the
+// body for the forward. A longer body is denied.
+type webBodyScope struct {
+	match   func(method, path string) bool
+	mapBody func(body []byte) (permission, level string)
+	limit   int64
+}
+
+// githubWebBodyScope decides the Git LFS batch call on the github.com vhost
+// by its operation (goodtune/ghp#389).
+var githubWebBodyScope = &webBodyScope{
+	match:   isLFSBatchRequest,
+	mapBody: LFSBatchScope,
+	limit:   maxLFSBatchBodyBytes,
+}
+
 // newScopedWebHandler implements NewScopedPassthroughHandler,
-// NewScopedCodeloadHandler and NewScopedLFSHandler. vhost is the backend name used for metrics.
-func newScopedWebHandler(vhost string, mapScope webScopeMapper, inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, enterprise *EnterprisePolicy, logger *slog.Logger, blockCfg *config.Config) http.Handler {
+// NewScopedCodeloadHandler and NewScopedLFSHandler. vhost is the backend
+// name used for metrics. bodyScope may be nil.
+func newScopedWebHandler(vhost string, mapScope webScopeMapper, bodyScope *webBodyScope, inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, enterprise *EnterprisePolicy, logger *slog.Logger, blockCfg *config.Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decisionStart := time.Now()
 		extractStart := time.Now()
@@ -232,7 +253,8 @@ func newScopedWebHandler(vhost string, mapScope webScopeMapper, inner http.Handl
 		// allowlist/permission window (and its deny samples) is unchanged.
 		mapStart := time.Now()
 		repo, permission, level := mapScope(r.Method, r.URL.Path, r.URL.RawQuery)
-		if !isCanonicalWebPath(r) {
+		canonical := isCanonicalWebPath(r)
+		if !canonical {
 			// Dot segments, empty segments and encoded dots/slashes can make
 			// the mapped repository differ from what upstream serves.
 			permission, level = "", ""
@@ -336,9 +358,41 @@ func newScopedWebHandler(vhost string, mapScope webScopeMapper, inner http.Handl
 			return
 		}
 
+		// A request whose permission depends on its body (the LFS batch
+		// call) is read here, for scoped tokens only, and restored for the
+		// forward. Open-scoped tokens and requests without a client token
+		// never have their body read.
+		var peeked []byte
+		peek := permission == "" && canonical && bodyScope != nil && bodyScope.match(r.Method, r.URL.Path)
+		if peek {
+			bodyReadStart := time.Now()
+			var err error
+			peeked, err = readBodyPrefix(r, bodyScope.limit+1)
+			metrics.ObserveDecision(r.Context(), metrics.StageRequestBodyRead, tokenType, time.Since(bodyReadStart))
+			if err != nil {
+				if logger != nil {
+					logger.Warn("git scope enforcement: failed to read request body", "error", err)
+				}
+				metrics.ObserveDecision(r.Context(), metrics.StageTotal, tokenType, time.Since(decisionStart))
+				writeError(rec, http.StatusBadRequest, "Failed to read request body")
+				return
+			}
+			if int64(len(peeked)) > bodyScope.limit {
+				metrics.PassthroughScopeDeniedTotal.WithLabelValues(vhost, "unmapped").Inc()
+				metrics.ObserveDecision(r.Context(), metrics.StageTotal, tokenType, time.Since(decisionStart))
+				writeError(rec, http.StatusRequestEntityTooLarge,
+					fmt.Sprintf("Token is scoped; request body for %s %q on %s is too large to check (limit %d bytes)", r.Method, r.URL.Path, vhost, bodyScope.limit))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(peeked))
+		}
+
 		// Enforce repository scope only when the token has repo restrictions.
 		// A token with repos=null carries no repo restriction (applies to any repo).
 		scopeEnforceStart := time.Now()
+		if peek {
+			permission, level = bodyScope.mapBody(peeked)
+		}
 		if permission == "" {
 			// Deny by default: GHP cannot prove an unmapped path stays inside
 			// the token's repository allowlist or permission set.
@@ -398,6 +452,17 @@ func newScopedWebHandler(vhost string, mapScope webScopeMapper, inner http.Handl
 		metrics.ObserveDecision(r.Context(), metrics.StageUpstreamRoundtrip, tokenType, time.Since(upstreamStart))
 		username = resolveUsernameAfterRoundtrip(r, realToken, username, ur, pt)
 	})
+}
+
+// readBodyPrefix reads at most n bytes of the request body and closes it.
+// A request without a body reads as empty.
+func readBodyPrefix(r *http.Request, n int64) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, n))
+	_ = r.Body.Close()
+	return body, err
 }
 
 // statusRecorder wraps http.ResponseWriter to capture the status code.

@@ -109,7 +109,7 @@ The proxy decision pipeline is broken into individually timed stages so that the
 | `redirect_head_check` | HEAD request to the release redirect target to verify asset availability before issuing a 302 (releases handler only) |
 | `graphql_analysis` | Parsing a `/graphql` request body and statically computing its scope and repository requirements (GraphQL handler, scoped tokens only; open-scoped tokens skip analysis and record no sample) |
 | `cache_lookup` | Git cache middleware database lookup of the per-repository cache record, deciding whether a git request is served from the local mirror (labeled `token_type="unknown"`; runs before token resolution) |
-| `request_body_read` | Buffering the client's `/graphql` request body before analysis (GraphQL handler, scoped tokens only); includes waiting for the client to upload the body |
+| `request_body_read` | Buffering the client's `/graphql` request body before analysis (GraphQL handler), or the Git LFS batch body on `github.com` before its operation is mapped; scoped tokens only; includes waiting for the client to upload the body |
 | `request_build` | Building the outbound request in `forwardRequest` (URL, request clone, header copy), up to the enterprise exception call |
 | `pipeline_other` | Derived, not timed: `total` minus the sum of the stages observed for the same request before `total`. Recorded only for requests that pass through `proxy.Handler.ServeHTTP` (the per-request trace is set there with `metrics.WithDecisionTrace`). A large value means time outside every stage (GC, scheduling, or a new untimed span) |
 

@@ -40,7 +40,7 @@ ghp serves several distinct roles depending on which hostname the request arrive
 | Hostname | Role |
 |----------|------|
 | `api.github.com` | **API proxy** — validates tokens, enforces scopes, injects credentials, logs every request |
-| `github.com` | **Git passthrough** — proxy for `git clone`, `git push`, archive and release downloads with token interception; scoped tokens are checked and unmapped paths are denied (see [Token Scoping](features/token-scoping.md#githubcom-and-codeloadgithubcom)) |
+| `github.com` | **Git passthrough** — proxy for `git clone`, `git push`, Git LFS, archive and release downloads with token interception; scoped tokens are checked and unmapped paths are denied (see [Token Scoping](features/token-scoping.md#githubcom-and-codeloadgithubcom)) |
 | `codeload.github.com` | **Codeload redirect/passthrough** — optionally redirects repo archive downloads to a caching mirror (see [Codeload Redirect](features/codeload.md)); passthrough otherwise. Client tokens are resolved and scoped tokens are checked before the redirect or forward |
 | `lfs.github.com` | **Git LFS passthrough** — forwards Git LFS object transfer actions (such as verify) that GitHub's batch API hands back. Requests carrying GitHub's one-off credential pass unchanged; client tokens are resolved and scoped tokens are checked by repository (see [Token Scoping](features/token-scoping.md#githubcom-and-codeloadgithubcom)) |
 | `*.githubcopilot.com` | **Copilot passthrough** — forwards Copilot traffic transparently; all requests are logged |
@@ -153,6 +153,38 @@ improves clone performance. Caching is opt-in per repository and always
 verifies GitHub access before serving cached data.
 
 See [Git Cache](features/git-cache.md) for configuration and details.
+
+### Git LFS
+
+Git LFS clients call the LFS API under the repository's git URL on
+`github.com`: `/{owner}/{repo}.git/info/lfs/...`. Requests without a GHP
+token, and requests with an open-scoped token, are forwarded as before. For a
+scoped token, GHP takes the repository from the path, as for `git clone`, and
+maps each request to a permission:
+
+| Request | Permission |
+|---|---|
+| `POST objects/batch` with `"operation": "download"` | `contents:read` |
+| `POST objects/batch` with `"operation": "upload"` | `contents:write` |
+| `GET locks` (or `HEAD`) | `contents:read` |
+| `POST locks` (create), `POST locks/verify`, `POST locks/{id}/unlock` | `contents:write` |
+
+A token that may `git push` may also upload LFS objects; a read-only token may
+download them but not start an upload. There is no separate LFS permission.
+
+The batch call's permission depends on its body. For scoped tokens only, GHP
+reads up to 1 MiB of the body, takes the top-level `operation` key, and passes
+the body on to GitHub byte for byte. The key is matched exactly. A missing,
+repeated or non-string `operation`, any other value, or a body that is not one
+JSON object is denied with 403. A body over 1 MiB is denied with 413 and is
+not forwarded; real batch requests list object ids and sizes and stay far
+below that. Any other LFS path or method is denied for scoped tokens, like
+other unmapped paths.
+
+GHP leaves the batch response alone, including the `Authorization` header
+GitHub returns with each transfer action. The client sends that header to
+the transfer host itself. The git cache never serves LFS requests: they go
+to GitHub even for a cache-enabled repository.
 
 ### Forward Proxy Rulesets
 
