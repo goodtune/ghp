@@ -252,8 +252,8 @@ and `--scope` flags.
 
 ## github.com and codeload.github.com
 
-Scoped tokens are also checked on the `github.com` and `codeload.github.com`
-virtual hosts. GHP maps each request to a repository and a permission. Then it
+Scoped tokens are also checked on the `github.com`, `codeload.github.com` and
+`lfs.github.com` virtual hosts. GHP maps each request to a repository and a permission. Then it
 applies the same repository allowlist and permission checks as on the API.
 
 | Virtual host | Path | Methods | Permission |
@@ -263,14 +263,23 @@ applies the same repository allowlist and permission checks as on the API.
 | `github.com` | `/{owner}/{repo}/archive/...` | GET, HEAD | `contents:read` |
 | `github.com` | `/{owner}/{repo}/releases/download/...` | GET, HEAD | `contents:read` |
 | `codeload.github.com` | `/{owner}/{repo}/{tar.gz,zip,legacy.tar.gz,legacy.zip}/{ref}` | GET, HEAD | `contents:read` |
+| `lfs.github.com` | `/{owner}/{repo}/objects/{oid}/verify` | POST | `contents:write` |
+| `lfs.github.com` | `/{owner}/{repo}/objects/{oid}` | PUT | `contents:write` |
+| `lfs.github.com` | `/{owner}/{repo}/objects/{oid}` | GET, HEAD | `contents:read` |
 
 If a scoped token sends any other request to these hosts, GHP denies it with
 403. This includes `info/refs` without a known `service`, other `.git/` paths,
 and web pages. The denial applies even to a token that has only a repository
 restriction, because GHP cannot prove that an unmapped path stays inside the
 allowlist. Open-scoped tokens and requests without a GHP token are not
-changed. On `codeload.github.com`, GHP always replaces a GHP token with the
-real credential, so a `ghx_` or `gha_` token never goes to GitHub.
+changed. On `codeload.github.com` and `lfs.github.com`, GHP always replaces a
+GHP token with the real credential, so a `ghx_` or `gha_` token never goes to
+GitHub.
+
+Git LFS clients normally send `lfs.github.com` the one-off `Authorization`
+header from GitHub's batch response, not a GHP token. GHP forwards those
+requests unchanged, after the border policy check. Uploading an LFS object
+needs `contents:write`, the same as `git push`.
 
 The scope check on `codeload.github.com` runs before the
 [codeload redirect](codeload.md). On `github.com`, the

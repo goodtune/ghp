@@ -113,7 +113,7 @@ The proxy decision pipeline is broken into individually timed stages so that the
 | `request_build` | Building the outbound request in `forwardRequest` (URL, request clone, header copy), up to the enterprise exception call |
 | `pipeline_other` | Derived, not timed: `total` minus the sum of the stages observed for the same request before `total`. Recorded only for requests that pass through `proxy.Handler.ServeHTTP` (the per-request trace is set there with `metrics.WithDecisionTrace`). A large value means time outside every stage (GC, scheduling, or a new untimed span) |
 
-Labels: `stage`, `token_type` (`proxy` for `ghx_` tokens, `agent` for `gha_` tokens, or `unknown` for pre-resolution stages), `vhost` (`api`, `web` for `github.com`, `codeload`, `management`, `copilot`, or `unknown` when there is no inbound request, e.g. background control-plane calls).
+Labels: `stage`, `token_type` (`proxy` for `ghx_` tokens, `agent` for `gha_` tokens, or `unknown` for pre-resolution stages), `vhost` (`api`, `web` for `github.com`, `codeload`, `lfs` for `lfs.github.com`, `management`, `copilot`, or `unknown` when there is no inbound request, e.g. background control-plane calls).
 
 The vhost is set once on the request context by `newHostDispatch` (`metrics.WithVhost`); `ObserveDecision(ctx, stage, tokenType, dur)` reads it. Always pass the inbound request context (or an outbound request built from it) so the sample lands under the right vhost. Adding the label (#330) breaks queries that match an exact label set; `sum by (...)` queries are unaffected.
 

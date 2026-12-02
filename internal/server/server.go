@@ -5,8 +5,8 @@
 //   - Initializing encryption, token services, and the GitHub App provider
 //   - Building the host-dispatch handler that routes requests by Host header
 //     to the appropriate backend (API proxy, github.com passthrough,
-//     codeload.github.com redirect/passthrough, Copilot passthrough, or
-//     management UI)
+//     codeload.github.com redirect/passthrough, lfs.github.com passthrough,
+//     Copilot passthrough, or management UI)
 //   - Starting TLS and/or plain HTTP listeners (including systemd socket
 //     activation support)
 //   - Running the dedicated Prometheus metrics server on a separate port
@@ -519,6 +519,15 @@ func (s *Server) Run(ctx context.Context) error {
 		proxy.NewCodeloadHandler(s.cfg, s.logger, forwardProxyTransport),
 		tokenSvc, proxyTokenResolver, usernameResolver, s.logger)
 
+	// lfs.github.com is a CNAME for api.github.com, so clients that route
+	// api.github.com to ghp send Git LFS transfer actions (such as verify)
+	// here too. Requests carrying GitHub's one-off batch credential pass
+	// unchanged; client tokens are scope-checked by repository
+	// (goodtune/ghp#388). No enterprise policy, as on codeload.
+	lfsHandler := proxy.NewScopedLFSHandler(
+		proxy.NewPassthroughHandler("https://"+backend.LFS, proxyTokenResolver, s.logger, forwardProxyTransport),
+		tokenSvc, proxyTokenResolver, usernameResolver, s.logger, s.cfg)
+
 	copilotPassthrough := proxy.NewCopilotPassthroughHandler(
 		"https://copilot-proxy.githubusercontent.com", s.cfg.GitHub.EnterpriseSlug, s.logger, forwardProxyTransport)
 
@@ -591,6 +600,7 @@ func (s *Server) Run(ctx context.Context) error {
 		apiHandler:      accessLogHandler(backend.API, withRouteInfo(proxyHandler), aw, clientIPHeader),
 		githubHandler:   accessLogHandler(backend.GitHub, withRouteInfo(githubPassthrough), aw, clientIPHeader),
 		codeloadHandler: accessLogHandler(backend.Codeload, withRouteInfo(codeloadHandler), aw, clientIPHeader),
+		lfsHandler:      accessLogHandler(backend.LFS, withRouteInfo(lfsHandler), aw, clientIPHeader),
 		copilotHandler:  accessLogHandler(backend.Copilot, withRouteInfo(copilotPassthrough), aw, clientIPHeader),
 		mgmtHandler:     accessLogHandler(backend.Mgmt, web.SessionUsernameMiddleware(authHandler)(web.SecurityHeadersMiddleware(mux)), aw, clientIPHeader),
 		managementHost:  s.cfg.Server.ManagementHost,
@@ -940,6 +950,7 @@ type hostDispatchConfig struct {
 	apiHandler      http.Handler
 	githubHandler   http.Handler
 	codeloadHandler http.Handler
+	lfsHandler      http.Handler
 	copilotHandler  http.Handler
 	mgmtHandler     http.Handler
 	managementHost  string
@@ -966,6 +977,8 @@ func newHostDispatch(cfg hostDispatchConfig) http.Handler {
 			serveVhost(cfg.githubHandler, metrics.VhostWeb, w, r)
 		case host == backend.Codeload:
 			serveVhost(cfg.codeloadHandler, metrics.VhostCodeload, w, r)
+		case host == backend.LFS:
+			serveVhost(cfg.lfsHandler, metrics.VhostLFS, w, r)
 		case host == "githubcopilot.com" || strings.HasSuffix(host, ".githubcopilot.com"):
 			serveVhost(cfg.copilotHandler, metrics.VhostCopilot, w, r)
 		case cfg.managementHost == "" || strings.EqualFold(host, cfg.managementHost):

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goodtune/ghp/internal/config"
 	"github.com/goodtune/ghp/internal/crypto"
 	"github.com/goodtune/ghp/internal/database"
 	"github.com/goodtune/ghp/internal/metrics"
@@ -62,6 +63,42 @@ func TestCodeloadScope(t *testing.T) {
 			repo, perm, _ := CodeloadScope(tt.method, tt.path, "")
 			if repo != tt.wantRepo || perm != tt.wantPerm {
 				t.Fatalf("CodeloadScope = (%q, %q), want (%q, %q)", repo, perm, tt.wantRepo, tt.wantPerm)
+			}
+		})
+	}
+}
+
+func TestLFSScope(t *testing.T) {
+	const oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393"
+	tests := []struct {
+		name, method, path string
+		wantRepo, wantPerm string
+		wantLevel          string
+	}{
+		{"verify", "POST", "/o/r/objects/" + oid + "/verify", "o/r", "contents", "write"},
+		{"upload", "PUT", "/o/r/objects/" + oid, "o/r", "contents", "write"},
+		{"download", "GET", "/o/r/objects/" + oid, "o/r", "contents", "read"},
+		{"download head", "HEAD", "/o/r/objects/" + oid, "o/r", "contents", "read"},
+		{"verify with GET", "GET", "/o/r/objects/" + oid + "/verify", "o/r", "", ""},
+		{"verify with PUT", "PUT", "/o/r/objects/" + oid + "/verify", "o/r", "", ""},
+		{"object with POST", "POST", "/o/r/objects/" + oid, "o/r", "", ""},
+		{"object with DELETE", "DELETE", "/o/r/objects/" + oid, "o/r", "", ""},
+		{"object with PATCH", "PATCH", "/o/r/objects/" + oid, "o/r", "", ""},
+		{"batch on this host", "POST", "/o/r/objects/batch", "o/r", "", ""},
+		{"locks on this host", "GET", "/o/r/locks", "o/r", "", ""},
+		{"short oid", "GET", "/o/r/objects/abc123", "o/r", "", ""},
+		{"uppercase oid", "GET", "/o/r/objects/" + strings.ToUpper(oid), "o/r", "", ""},
+		{"trailing segment", "GET", "/o/r/objects/" + oid + "/x", "o/r", "", ""},
+		{"verify trailing slash", "POST", "/o/r/objects/" + oid + "/verify/", "o/r", "", ""},
+		{"extra leading segment", "GET", "/x/o/r/objects/" + oid, "x/o", "", ""},
+		{"repo page", "GET", "/o/r", "o/r", "", ""},
+		{"root", "GET", "/", "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, perm, level := LFSScope(tt.method, tt.path, "")
+			if repo != tt.wantRepo || perm != tt.wantPerm || level != tt.wantLevel {
+				t.Fatalf("LFSScope = (%q, %q, %q), want (%q, %q, %q)", repo, perm, level, tt.wantRepo, tt.wantPerm, tt.wantLevel)
 			}
 		})
 	}
@@ -150,6 +187,12 @@ func (f *webScopeFixture) codeloadHandler() http.Handler {
 	// Point the codeload passthrough at the test upstream.
 	inner := NewPassthroughHandler(f.upstream.URL, nil, nil, tlsTransport(f.upstream))
 	return NewScopedCodeloadHandler(inner, f.tokenSvc, f.resolver, nil, slog.Default())
+}
+
+func (f *webScopeFixture) lfsHandler(cfg *config.Config) http.Handler {
+	// Point the lfs.github.com passthrough at the test upstream.
+	inner := NewPassthroughHandler(f.upstream.URL, f.resolver, nil, tlsTransport(f.upstream))
+	return NewScopedLFSHandler(inner, f.tokenSvc, f.resolver, nil, slog.Default(), cfg)
 }
 
 func TestScopedPassthrough_GitHubVhost_Issue292(t *testing.T) {
@@ -253,6 +296,89 @@ func TestScopedCodeload_Issue292(t *testing.T) {
 	}
 }
 
+// TestScopedLFS checks the lfs.github.com virtual host (goodtune/ghp#388):
+// GitHub-issued credentials pass unchanged, and client tokens are resolved
+// and checked against the repository in the path.
+func TestScopedLFS(t *testing.T) {
+	const oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393"
+	verify := "/acme/a/objects/" + oid + "/verify"
+	object := "/acme/a/objects/" + oid
+	tests := []struct {
+		name       string
+		repo       string
+		scopes     map[string]string
+		method     string
+		path       string
+		auth       string // "" means use the client token as Bearer
+		wantStatus int
+		wantAuth   string
+	}{
+		{"no client token: GitHub header intact", "acme/a", nil, "POST", verify, "RemoteAuth github-issued-one-off", 200, "RemoteAuth github-issued-one-off"},
+		{"no client token: basic header intact", "acme/a", nil, "PUT", object, "Basic dXNlcjpnaXRodWItaXNzdWVk", 200, "Basic dXNlcjpnaXRodWItaXNzdWVk"},
+		{"no client token: unmapped path forwarded", "acme/a", nil, "POST", "/acme/b/objects/batch", "RemoteAuth x", 200, "RemoteAuth x"},
+		{"anonymous forwarded", "acme/a", nil, "GET", object, "none", 200, ""},
+		{"scoped token for another repository", "acme/b", nil, "POST", verify, "", 403, ""},
+		{"read-only token on verify", "acme/a", map[string]string{"contents": "read"}, "POST", verify, "", 403, ""},
+		{"read-only token on upload", "acme/a", map[string]string{"contents": "read"}, "PUT", object, "", 403, ""},
+		{"read-only token on download", "acme/a", map[string]string{"contents": "read"}, "GET", object, "", 200, "Bearer real-github-pat"},
+		{"write token on verify", "acme/a", map[string]string{"contents": "write"}, "POST", verify, "", 200, "Bearer real-github-pat"},
+		{"write token on upload", "acme/a", map[string]string{"contents": "write"}, "PUT", object, "", 200, "Bearer real-github-pat"},
+		{"repo-only token on verify", "acme/a", nil, "POST", verify, "", 200, "Bearer real-github-pat"},
+		{"scoped token unmapped path", "acme/a", nil, "POST", "/acme/a/objects/batch", "", 403, ""},
+		{"scoped token non-canonical path", "acme/a", nil, "GET", "/acme/a/objects/../../b/objects/" + oid, "", 403, ""},
+		{"scoped token encoded slash", "acme/a", nil, "GET", "/acme%2fa/objects/" + oid, "", 403, ""},
+		{"open-scoped token resolved", "", nil, "POST", "/acme/b/objects/batch", "", 200, "Bearer real-github-pat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWebScopeFixture(t)
+			tok := f.token(t, tt.repo, tt.scopes)
+			req := httptest.NewRequest(tt.method, "http://lfs.github.com"+tt.path, nil)
+			switch tt.auth {
+			case "":
+				req.Header.Set("Authorization", "Bearer "+tok)
+			case "none":
+			default:
+				req.Header.Set("Authorization", tt.auth)
+			}
+			rr := httptest.NewRecorder()
+			f.lfsHandler(nil).ServeHTTP(rr, req)
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", rr.Code, tt.wantStatus, rr.Body.String())
+			}
+			seen := f.seen()
+			for _, a := range seen {
+				if strings.Contains(a, token.PrefixProxy) {
+					t.Fatalf("client token forwarded upstream: %q", a)
+				}
+			}
+			if tt.wantStatus == 403 && len(seen) != 0 {
+				t.Fatalf("denied request reached upstream: %v", seen)
+			}
+			if tt.wantStatus == 200 && (len(seen) != 1 || seen[0] != tt.wantAuth) {
+				t.Fatalf("upstream auth = %v, want %q", seen, tt.wantAuth)
+			}
+		})
+	}
+}
+
+// TestScopedLFS_BorderPolicy checks that the token type border policy applies
+// on lfs.github.com as it does on github.com.
+func TestScopedLFS_BorderPolicy(t *testing.T) {
+	f := newWebScopeFixture(t)
+	cfg := &config.Config{Block: config.BlockConfig{GHS: true}}
+	req := httptest.NewRequest("GET", "http://lfs.github.com/acme/a/objects/x", nil)
+	req.Header.Set("Authorization", "token ghs_blocked")
+	rr := httptest.NewRecorder()
+	f.lfsHandler(cfg).ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body: %s", rr.Code, rr.Body.String())
+	}
+	if seen := f.seen(); len(seen) != 0 {
+		t.Fatalf("blocked request reached upstream: %v", seen)
+	}
+}
+
 func TestScopedPassthrough_DenialMetric(t *testing.T) {
 	f := newWebScopeFixture(t)
 	tok := f.token(t, "acme/a", nil)
@@ -266,6 +392,8 @@ func TestScopedPassthrough_DenialMetric(t *testing.T) {
 		{f.githubHandler(), "github.com", "/acme/a", "github.com", "unmapped"},
 		{f.githubHandler(), "github.com", "/acme/b/archive/HEAD.tar.gz", "github.com", "repo"},
 		{f.codeloadHandler(), "codeload.github.com", "/acme/b/zip/main", "codeload.github.com", "repo"},
+		{f.lfsHandler(nil), "lfs.github.com", "/acme/b/objects/" + strings.Repeat("a", 64), "lfs.github.com", "repo"},
+		{f.lfsHandler(nil), "lfs.github.com", "/acme/a/objects/batch", "lfs.github.com", "unmapped"},
 	}
 	for _, c := range cases {
 		before := deniedCount(t, c.vhost, c.reason)
@@ -326,12 +454,14 @@ func TestScopedWebHandler_MappingTimed(t *testing.T) {
 		host   string
 		path   string
 		codeld bool
+		lfs    bool
 		want   uint64
 		vhost  string
 	}{
-		{"github scoped archive", "acme/a", "github.com", "/acme/a/archive/HEAD.tar.gz", false, 2, metrics.VhostWeb},
-		{"github open-scoped", "", "github.com", "/acme/a/pulls", false, 1, metrics.VhostWeb},
-		{"codeload scoped", "acme/a", "codeload.github.com", "/acme/a/zip/main", true, 2, metrics.VhostCodeload},
+		{"github scoped archive", "acme/a", "github.com", "/acme/a/archive/HEAD.tar.gz", false, false, 2, metrics.VhostWeb},
+		{"github open-scoped", "", "github.com", "/acme/a/pulls", false, false, 1, metrics.VhostWeb},
+		{"codeload scoped", "acme/a", "codeload.github.com", "/acme/a/zip/main", true, false, 2, metrics.VhostCodeload},
+		{"lfs scoped", "acme/a", "lfs.github.com", "/acme/a/objects/" + strings.Repeat("a", 64), false, true, 2, metrics.VhostLFS},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,6 +470,9 @@ func TestScopedWebHandler_MappingTimed(t *testing.T) {
 			h := f.githubHandler()
 			if tt.codeld {
 				h = f.codeloadHandler()
+			}
+			if tt.lfs {
+				h = f.lfsHandler(nil)
 			}
 			before := scopeStageSampleCount(t, "proxy", tt.vhost)
 			req := httptest.NewRequest("GET", "http://"+tt.host+tt.path, nil)

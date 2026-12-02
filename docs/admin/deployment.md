@@ -10,6 +10,7 @@ each virtualhost. This is the recommended production mode.
 You need certificates covering:
 
 - `api.github.com` and `github.com`
+- `lfs.github.com` (a CNAME for `api.github.com`, used by Git LFS; see below)
 - `*.githubcopilot.com`
 - Your management host (e.g. `ghp.example.com`)
 
@@ -41,6 +42,12 @@ github.com          → <ghp-server-ip>
 
 Agents then connect to ghp transparently — no client configuration beyond
 `GH_TOKEN` is needed.
+
+`lfs.github.com` is a CNAME for `api.github.com`, so clients that resolve
+`api.github.com` to ghp send Git LFS traffic for `lfs.github.com` to ghp as
+well. ghp forwards it to GitHub. The ghp server itself must resolve
+`lfs.github.com` (and the other GitHub hostnames) to GitHub, not to itself.
+Do not apply the client-side override on the ghp server.
 
 ### Run Migrations
 

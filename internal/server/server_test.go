@@ -19,6 +19,9 @@ func TestHostDispatch(t *testing.T) {
 	codeloadHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("codeload"))
 	})
+	lfsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("lfs"))
+	})
 	copilotHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("copilot"))
 	})
@@ -30,6 +33,7 @@ func TestHostDispatch(t *testing.T) {
 		apiHandler:      apiHandler,
 		githubHandler:   githubHandler,
 		codeloadHandler: codeloadHandler,
+		lfsHandler:      lfsHandler,
 		copilotHandler:  copilotHandler,
 		mgmtHandler:     mgmtHandler,
 		managementHost:  "ghp.example.com",
@@ -48,6 +52,11 @@ func TestHostDispatch(t *testing.T) {
 		{"codeload.github.com", "codeload"},
 		{"codeload.github.com:443", "codeload"},
 		{"CodeLoad.GitHub.com", "codeload"},
+		{"lfs.github.com", "lfs"},
+		{"lfs.github.com:443", "lfs"},
+		{"LFS.GitHub.com", "lfs"},
+		{"LFS.GitHub.COM:8443", "lfs"},
+		{"lfs.github.com.example.com", ""}, // no suffix match
 		{"api.githubcopilot.com", "copilot"},
 		{"copilot.githubcopilot.com", "copilot"},
 		{"githubcopilot.com", "copilot"},
@@ -93,6 +102,9 @@ func TestServerHeaderAllBackends(t *testing.T) {
 	codeloadHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("codeload"))
 	})
+	lfsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("lfs"))
+	})
 	copilotHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("copilot"))
 	})
@@ -104,6 +116,7 @@ func TestServerHeaderAllBackends(t *testing.T) {
 		apiHandler:      apiHandler,
 		githubHandler:   githubHandler,
 		codeloadHandler: codeloadHandler,
+		lfsHandler:      lfsHandler,
 		copilotHandler:  copilotHandler,
 		mgmtHandler:     mgmtHandler,
 		managementHost:  "ghp.example.com",
@@ -118,6 +131,7 @@ func TestServerHeaderAllBackends(t *testing.T) {
 		{"api backend", "api.github.com", "api"},
 		{"github backend", "github.com", "github"},
 		{"codeload backend", "codeload.github.com", "codeload"},
+		{"lfs backend", "lfs.github.com", "lfs"},
 		{"copilot backend", "api.githubcopilot.com", "copilot"},
 		{"mgmt backend", "ghp.example.com", "mgmt"},
 	}
@@ -151,6 +165,7 @@ func TestHostDispatch_EmptyManagementHost(t *testing.T) {
 		apiHandler:      http.NotFoundHandler(),
 		githubHandler:   http.NotFoundHandler(),
 		codeloadHandler: http.NotFoundHandler(),
+		lfsHandler:      http.NotFoundHandler(),
 		copilotHandler:  http.NotFoundHandler(),
 		mgmtHandler:     mgmtHandler,
 		managementHost:  "", // empty = catch-all fallback
@@ -192,6 +207,7 @@ func TestHostDispatch_SetsVhost(t *testing.T) {
 		apiHandler:      capture,
 		githubHandler:   capture,
 		codeloadHandler: capture,
+		lfsHandler:      capture,
 		copilotHandler:  capture,
 		mgmtHandler:     capture,
 		managementHost:  "ghp.example.com",
@@ -204,6 +220,7 @@ func TestHostDispatch_SetsVhost(t *testing.T) {
 		{"api.github.com", metrics.VhostAPI},
 		{"GitHub.com:443", metrics.VhostWeb},
 		{"codeload.github.com", metrics.VhostCodeload},
+		{"LFS.github.com:443", metrics.VhostLFS},
 		{"api.githubcopilot.com", metrics.VhostCopilot},
 		{"ghp.example.com", metrics.VhostManagement},
 	}

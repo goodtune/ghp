@@ -24,6 +24,14 @@ const (
 	// configured caching mirror when codeload.redirect_to is set.
 	Codeload = "codeload.github.com"
 
+	// LFS handles requests to lfs.github.com — Git LFS object transfer
+	// actions (such as verify) that GitHub's batch API hands back. The name
+	// is a CNAME for api.github.com, so clients that route api.github.com to
+	// ghp reach ghp for it too. Requests without a client token, which carry
+	// GitHub's one-off Authorization header, are forwarded unchanged; client
+	// tokens are resolved and scope-checked by repository.
+	LFS = "lfs.github.com"
+
 	// Copilot handles requests to *.githubcopilot.com. Traffic is forwarded
 	// transparently without token interception or scope enforcement; only access
 	// logging and metrics are applied.

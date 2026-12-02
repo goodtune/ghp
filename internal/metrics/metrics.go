@@ -255,7 +255,7 @@ var (
 	//   enterprise_exception  – evaluating enterprise access restriction exceptions
 	//
 	// The "vhost" label names the virtual host that received the request (see
-	// the Vhost* constants): api, web, codeload, management, copilot, or
+	// the Vhost* constants): api, web, codeload, lfs, management, copilot, or
 	// unknown when no inbound request exists (background control-plane calls).
 	ProxyDecisionDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "ghp_proxy_decision_duration_seconds",
@@ -553,6 +553,7 @@ const (
 	VhostAPI        = "api"
 	VhostWeb        = "web"
 	VhostCodeload   = "codeload"
+	VhostLFS        = "lfs"
 	VhostManagement = "management"
 	VhostCopilot    = "copilot"
 	VhostUnknown    = "unknown"

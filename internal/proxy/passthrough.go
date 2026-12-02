@@ -117,12 +117,24 @@ func NewScopedCodeloadHandler(inner http.Handler, enforcer ScopeEnforcer, resolv
 	return newScopedWebHandler(backend.Codeload, CodeloadScope, inner, enforcer, resolver, ur, nil, logger, nil)
 }
 
+// NewScopedLFSHandler wraps the lfs.github.com passthrough with the same
+// client-token resolution and scope enforcement as the github.com virtual
+// host (goodtune/ghp#388). Requests without a client token — the usual case,
+// carrying the one-off Authorization header from GitHub's LFS batch response
+// — are forwarded unchanged after the border policy check (cfg, may be nil).
+// For scoped tokens, LFSScope maps object verify, upload and download to
+// contents permissions on the repository in the path; anything else is
+// denied. The enterprise policy is not applied, as on codeload.
+func NewScopedLFSHandler(inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, logger *slog.Logger, cfg *config.Config) http.Handler {
+	return newScopedWebHandler(backend.LFS, LFSScope, inner, enforcer, resolver, ur, nil, logger, cfg)
+}
+
 // webScopeMapper maps a request to the repository, permission and level it
 // needs. An empty permission means the request is not mapped.
 type webScopeMapper func(method, path, query string) (repo, permission, level string)
 
-// newScopedWebHandler implements NewScopedPassthroughHandler and
-// NewScopedCodeloadHandler. vhost is the backend name used for metrics.
+// newScopedWebHandler implements NewScopedPassthroughHandler,
+// NewScopedCodeloadHandler and NewScopedLFSHandler. vhost is the backend name used for metrics.
 func newScopedWebHandler(vhost string, mapScope webScopeMapper, inner http.Handler, enforcer ScopeEnforcer, resolver TokenResolver, ur *UsernameResolver, enterprise *EnterprisePolicy, logger *slog.Logger, blockCfg *config.Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decisionStart := time.Now()
