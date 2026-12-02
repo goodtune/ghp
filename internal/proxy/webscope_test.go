@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -36,12 +38,58 @@ func TestGitHubWebScope(t *testing.T) {
 		{"repo page", "GET", "/o/r", "", "o/r", "", ""},
 		{"root", "GET", "/", "", "", "", ""},
 		{"login", "GET", "/login", "", "", "", ""},
+		// Git LFS (goodtune/ghp#389). The batch call is decided by its body,
+		// so the path alone leaves it unmapped.
+		{"lfs batch path only", "POST", "/o/r.git/info/lfs/objects/batch", "", "o/r", "", ""},
+		{"lfs locks list", "GET", "/o/r.git/info/lfs/locks", "path=a.bin", "o/r", "contents", "read"},
+		{"lfs locks create", "POST", "/o/r.git/info/lfs/locks", "", "o/r", "contents", "write"},
+		{"lfs locks verify", "POST", "/o/r.git/info/lfs/locks/verify", "", "o/r", "contents", "write"},
+		{"lfs unlock", "POST", "/o/r.git/info/lfs/locks/123/unlock", "", "o/r", "contents", "write"},
+		{"lfs locks verify get", "GET", "/o/r.git/info/lfs/locks/verify", "", "o/r", "", ""},
+		{"lfs locks delete", "DELETE", "/o/r.git/info/lfs/locks", "", "o/r", "", ""},
+		{"lfs unlock get", "GET", "/o/r.git/info/lfs/locks/123/unlock", "", "o/r", "", ""},
+		{"lfs unlock nested id", "POST", "/o/r.git/info/lfs/locks/1/2/unlock", "", "o/r", "", ""},
+		{"lfs other", "GET", "/o/r.git/info/lfs/objects/abc", "", "o/r", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo, perm, level := GitHubWebScope(tt.method, tt.path, tt.query)
 			if repo != tt.wantRepo || perm != tt.wantPerm || level != tt.wantLevel {
 				t.Fatalf("GitHubWebScope = (%q, %q, %q), want (%q, %q, %q)", repo, perm, level, tt.wantRepo, tt.wantPerm, tt.wantLevel)
+			}
+		})
+	}
+}
+
+func TestLFSBatchScope(t *testing.T) {
+	tests := []struct {
+		name, body          string
+		wantPerm, wantLevel string
+	}{
+		{"download", `{"operation":"download","transfers":["basic"],"objects":[{"oid":"a","size":1}]}`, "contents", "read"},
+		{"upload", `{"operation":"upload","objects":[{"oid":"a","size":1}]}`, "contents", "write"},
+		{"upload after objects", `{"objects":[{"oid":"a","size":1,"operation":"download"}],"operation":"upload"}`, "contents", "write"},
+		{"escaped key and value", `{"operatio\u006e":"\u0075pload"}`, "contents", "write"},
+		{"missing operation", `{"objects":[]}`, "", ""},
+		{"unknown operation", `{"operation":"delete"}`, "", ""},
+		{"wrong case value", `{"operation":"Download"}`, "", ""},
+		{"wrong case key", `{"Operation":"download"}`, "", ""},
+		{"case-folded duplicate key", `{"operation":"upload","OPERATION":"download"}`, "contents", "write"},
+		{"duplicate operation", `{"operation":"download","operation":"upload"}`, "", ""},
+		{"duplicate same operation", `{"operation":"download","operation":"download"}`, "", ""},
+		{"null operation", `{"operation":null}`, "", ""},
+		{"numeric operation", `{"operation":1}`, "", ""},
+		{"not an object", `["download"]`, "", ""},
+		{"truncated", `{"operation":"download"`, "", ""},
+		{"trailing data", `{"operation":"download"}{"operation":"upload"}`, "", ""},
+		{"empty", ``, "", ""},
+		{"garbage", `operation=download`, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			perm, level := LFSBatchScope([]byte(tt.body))
+			if perm != tt.wantPerm || level != tt.wantLevel {
+				t.Fatalf("LFSBatchScope = (%q, %q), want (%q, %q)", perm, level, tt.wantPerm, tt.wantLevel)
 			}
 		})
 	}
@@ -112,6 +160,7 @@ type webScopeFixture struct {
 	upstream *httptest.Server
 	mu       sync.Mutex
 	authSeen []string
+	bodySeen [][]byte
 	store    database.Store
 	userID   string
 	ghTokID  string
@@ -121,6 +170,12 @@ func (f *webScopeFixture) seen() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.authSeen...)
+}
+
+func (f *webScopeFixture) bodies() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]byte(nil), f.bodySeen...)
 }
 
 func newWebScopeFixture(t *testing.T) *webScopeFixture {
@@ -155,6 +210,10 @@ func newWebScopeFixture(t *testing.T) *webScopeFixture {
 	f.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.authSeen = append(f.authSeen, r.Header.Get("Authorization"))
+		f.mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.bodySeen = append(f.bodySeen, body)
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -246,6 +305,128 @@ func TestScopedPassthrough_GitHubVhost_Issue292(t *testing.T) {
 				t.Fatalf("upstream auth = %v, want real credential", seen)
 			}
 		})
+	}
+}
+
+// TestScopedPassthrough_GitLFS_Issue389 covers the Git LFS batch and locks
+// endpoints on the github.com vhost for scoped tokens.
+func TestScopedPassthrough_GitLFS_Issue389(t *testing.T) {
+	const (
+		download = `{"operation":"download","transfers":["basic"],"objects":[{"oid":"aa","size":3}]}`
+		upload   = `{"operation":"upload","transfers":["basic"],"objects":[{"oid":"aa","size":3}]}`
+		batch    = "/acme/a.git/info/lfs/objects/batch"
+	)
+	read := map[string]string{"contents": "read"}
+	write := map[string]string{"contents": "write"}
+	oversized := `{"operation":"download","pad":"` + strings.Repeat("x", maxLFSBatchBodyBytes) + `"}`
+	tests := []struct {
+		name       string
+		repo       string
+		scopes     map[string]string
+		method     string
+		path       string
+		body       string
+		wantStatus int
+		wantBody   string
+	}{
+		{"batch download read token", "acme/a", read, "POST", batch, download, 200, ""},
+		{"batch upload write token", "acme/a", write, "POST", batch, upload, 200, ""},
+		{"batch download write token", "acme/a", write, "POST", batch, download, 200, ""},
+		{"batch upload read token", "acme/a", read, "POST", batch, upload, 403, "contents:write"},
+		{"batch upload repo-only token", "acme/a", nil, "POST", batch, upload, 200, ""},
+		{"batch missing operation", "acme/a", write, "POST", batch, `{"objects":[]}`, 403, "not mapped"},
+		{"batch invalid operation", "acme/a", write, "POST", batch, `{"operation":"delete"}`, 403, "not mapped"},
+		{"batch unparseable body", "acme/a", write, "POST", batch, `not json`, 403, "not mapped"},
+		{"batch empty body", "acme/a", write, "POST", batch, ``, 403, "not mapped"},
+		{"batch oversized body", "acme/a", write, "POST", batch, oversized, 413, "too large"},
+		{"batch get", "acme/a", write, "GET", batch, ``, 403, "not mapped"},
+		{"batch other repo", "acme/a", write, "POST", "/acme/b.git/info/lfs/objects/batch", download, 403, "not scoped to acme/b"},
+		{"batch dot-segment traversal", "acme/a", write, "POST", "/acme/b.git/info/lfs/../../../acme/a.git/info/lfs/objects/batch", download, 403, "not mapped"},
+		{"locks list read token", "acme/a", read, "GET", "/acme/a.git/info/lfs/locks", ``, 200, ""},
+		{"locks list write token", "acme/a", write, "GET", "/acme/a.git/info/lfs/locks", ``, 200, ""},
+		{"locks verify read token", "acme/a", read, "POST", "/acme/a.git/info/lfs/locks/verify", `{}`, 403, "contents:write"},
+		{"locks verify write token", "acme/a", write, "POST", "/acme/a.git/info/lfs/locks/verify", `{}`, 200, ""},
+		{"locks create read token", "acme/a", read, "POST", "/acme/a.git/info/lfs/locks", `{"path":"a.bin"}`, 403, "contents:write"},
+		{"locks create write token", "acme/a", write, "POST", "/acme/a.git/info/lfs/locks", `{"path":"a.bin"}`, 200, ""},
+		{"unlock write token", "acme/a", write, "POST", "/acme/a.git/info/lfs/locks/7/unlock", `{}`, 200, ""},
+		{"unlock read token", "acme/a", read, "POST", "/acme/a.git/info/lfs/locks/7/unlock", `{}`, 403, "contents:write"},
+		{"locks other repo", "acme/a", write, "GET", "/acme/b.git/info/lfs/locks", ``, 403, "not scoped to acme/b"},
+		// Open-scoped tokens are forwarded as before, without a body check.
+		{"open-scoped batch any body", "", nil, "POST", batch, `not json`, 200, ""},
+		{"open-scoped batch oversized", "", nil, "POST", batch, oversized, 200, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWebScopeFixture(t)
+			tok := f.token(t, tt.repo, tt.scopes)
+			req := httptest.NewRequest(tt.method, "http://github.com"+tt.path, strings.NewReader(tt.body))
+			req.Header.Set("Authorization", basicAuth("x-access-token", tok))
+			req.Header.Set("Content-Type", "application/vnd.git-lfs+json")
+			rr := httptest.NewRecorder()
+			f.githubHandler().ServeHTTP(rr, req)
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", rr.Code, tt.wantStatus, rr.Body.String())
+			}
+			if tt.wantBody != "" && !strings.Contains(rr.Body.String(), tt.wantBody) {
+				t.Fatalf("body %q does not contain %q", rr.Body.String(), tt.wantBody)
+			}
+			seen := f.seen()
+			if tt.wantStatus != 200 {
+				if len(seen) != 0 {
+					t.Fatalf("denied request reached upstream: %v", seen)
+				}
+				return
+			}
+			if len(seen) != 1 || seen[0] != basicAuth("x-access-token", "real-github-pat") {
+				t.Fatalf("upstream auth = %v, want real credential", seen)
+			}
+			if got := f.bodies(); len(got) != 1 || !bytes.Equal(got[0], []byte(tt.body)) {
+				t.Fatalf("upstream body differs from client body (%d bytes sent)", len(tt.body))
+			}
+		})
+	}
+}
+
+// TestScopedPassthrough_GitLFS_ResponseUntouched checks that the batch
+// response, including the per-action Authorization headers GitHub returns,
+// reaches the client unchanged.
+func TestScopedPassthrough_GitLFS_ResponseUntouched(t *testing.T) {
+	const resp = `{"objects":[{"oid":"aa","size":3,"actions":{"upload":{"href":"https://lfs.github.com/acme/a/objects/aa","header":{"Authorization":"RemoteAuth abc"}}}}]}`
+	f := newWebScopeFixture(t)
+	f.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+		_, _ = io.WriteString(w, resp)
+	})
+	tok := f.token(t, "acme/a", map[string]string{"contents": "write"})
+	req := httptest.NewRequest("POST", "http://github.com/acme/a.git/info/lfs/objects/batch", strings.NewReader(`{"operation":"upload"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rr := httptest.NewRecorder()
+	f.githubHandler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d; body: %s", rr.Code, rr.Body.String())
+	}
+	if rr.Body.String() != resp {
+		t.Fatalf("response body = %q, want %q", rr.Body.String(), resp)
+	}
+}
+
+// TestScopedPassthrough_GitLFS_NoClientToken checks that a batch call with
+// no client token is forwarded unchanged, body and credential included.
+func TestScopedPassthrough_GitLFS_NoClientToken(t *testing.T) {
+	f := newWebScopeFixture(t)
+	body := `not json, and not read by ghp`
+	req := httptest.NewRequest("POST", "http://github.com/acme/a.git/info/lfs/objects/batch", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer ghp_rawcredential")
+	rr := httptest.NewRecorder()
+	f.githubHandler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d; body: %s", rr.Code, rr.Body.String())
+	}
+	if seen := f.seen(); len(seen) != 1 || seen[0] != "Bearer ghp_rawcredential" {
+		t.Fatalf("upstream auth = %v", seen)
+	}
+	if got := f.bodies(); len(got) != 1 || string(got[0]) != body {
+		t.Fatalf("upstream body = %q", got)
 	}
 }
 
@@ -423,6 +604,11 @@ func deniedCount(t *testing.T, vhost, reason string) float64 {
 
 func scopeStageSampleCount(t *testing.T, tokenType, vhost string) uint64 {
 	t.Helper()
+	return stageVhostSampleCount(t, metrics.StageScopeEnforcement, tokenType, vhost)
+}
+
+func stageVhostSampleCount(t *testing.T, stage, tokenType, vhost string) uint64 {
+	t.Helper()
 	mfs, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +622,7 @@ func scopeStageSampleCount(t *testing.T, tokenType, vhost string) uint64 {
 			for _, lp := range m.GetLabel() {
 				labels[lp.GetName()] = lp.GetValue()
 			}
-			if labels["stage"] == metrics.StageScopeEnforcement && labels["token_type"] == tokenType && labels["vhost"] == vhost {
+			if labels["stage"] == stage && labels["token_type"] == tokenType && labels["vhost"] == vhost {
 				return m.GetHistogram().GetSampleCount()
 			}
 		}
@@ -485,6 +671,37 @@ func TestScopedWebHandler_MappingTimed(t *testing.T) {
 			}
 			if got := scopeStageSampleCount(t, "proxy", tt.vhost) - before; got != tt.want {
 				t.Fatalf("scope_enforcement samples = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestScopedWebHandler_LFSBodyReadTimed checks that the LFS batch body read
+// is timed under request_body_read for scoped tokens only.
+func TestScopedWebHandler_LFSBodyReadTimed(t *testing.T) {
+	tests := []struct {
+		name string
+		repo string
+		want uint64
+	}{
+		{"scoped", "acme/a", 1},
+		{"open-scoped", "", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWebScopeFixture(t)
+			tok := f.token(t, tt.repo, nil)
+			before := stageVhostSampleCount(t, metrics.StageRequestBodyRead, "proxy", metrics.VhostWeb)
+			req := httptest.NewRequest("POST", "http://github.com/acme/a.git/info/lfs/objects/batch", strings.NewReader(`{"operation":"download"}`))
+			req = req.WithContext(metrics.WithVhost(req.Context(), metrics.VhostWeb))
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rr := httptest.NewRecorder()
+			f.githubHandler().ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d; body: %s", rr.Code, rr.Body.String())
+			}
+			if got := stageVhostSampleCount(t, metrics.StageRequestBodyRead, "proxy", metrics.VhostWeb) - before; got != tt.want {
+				t.Fatalf("request_body_read samples = %d, want %d", got, tt.want)
 			}
 		})
 	}
