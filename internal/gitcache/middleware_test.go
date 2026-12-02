@@ -1,6 +1,16 @@
 package gitcache
 
-import "testing"
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/goodtune/ghp/internal/database"
+)
 
 func TestParseGitPath(t *testing.T) {
 	tests := []struct {
@@ -19,6 +29,10 @@ func TestParseGitPath(t *testing.T) {
 		{"/owner/repo/tree/main", "", "", ""},
 		{"/", "", "", ""},
 		{"/owner", "", "", ""},
+		// Git LFS paths are not git smart HTTP (goodtune/ghp#389).
+		{"/owner/repo.git/info/lfs/objects/batch", "", "", ""},
+		{"/owner/repo.git/info/lfs/locks", "", "", ""},
+		{"/owner/repo.git/info/lfs/locks/verify", "", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.path, func(t *testing.T) {
@@ -50,5 +64,47 @@ func TestNormaliseOwnerRepo_ASCIIOnlyFold(t *testing.T) {
 				t.Errorf("got %q/%q, want %q/%q", o, r, tc.wantOwner, tc.wantRepo)
 			}
 		})
+	}
+}
+
+// TestCacheLookup_LFSPassthrough checks that Git LFS requests for a
+// cache-enabled repository go to the raw passthrough, never to the cache
+// (goodtune/ghp#389). The cache handler is nil, so any attempt to serve
+// from it panics.
+func TestCacheLookup_LFSPassthrough(t *testing.T) {
+	ctx := context.Background()
+	store, err := database.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := database.NewMigrator(store, "sqlite").Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateCachedRepository(ctx, &database.CachedRepository{Owner: "acme", Name: "a", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	var reached []string
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = append(reached, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
+	cl := NewCacheLookup(inner, nil, store, slog.Default())
+	reqs := []struct{ method, path, body string }{
+		{"POST", "/acme/a.git/info/lfs/objects/batch", `{"operation":"download"}`},
+		{"GET", "/acme/a.git/info/lfs/locks", ""},
+		{"POST", "/acme/a.git/info/lfs/locks/verify", `{}`},
+	}
+	for _, rq := range reqs {
+		req := httptest.NewRequest(rq.method, "http://github.com"+rq.path, strings.NewReader(rq.body))
+		req.Header.Set("Git-Protocol", "version=2")
+		rr := httptest.NewRecorder()
+		cl.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s %s: status = %d", rq.method, rq.path, rr.Code)
+		}
+	}
+	if len(reached) != len(reqs) {
+		t.Fatalf("passthrough reached %d times, want %d: %v", len(reached), len(reqs), reached)
 	}
 }
