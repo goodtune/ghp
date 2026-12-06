@@ -139,8 +139,14 @@ func TestCSRF_NonBearerAuthorizationNotExempt(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", w.Code)
 	}
-	if !strings.Contains(logs.String(), "missing_header") {
-		t.Errorf("log lacks missing_header: %s", logs.String())
+	out := logs.String()
+	for _, want := range []string{"reason=missing_header", "has_bearer=false", "has_cookie=true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "dXNlcjpwYXNz") {
+		t.Errorf("log contains the Authorization value: %s", out)
 	}
 }
 
