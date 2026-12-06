@@ -281,6 +281,7 @@ See [Git Cache](../features/git-cache.md) for configuration details.
 | Metric | Type | Description |
 |--------|------|-------------|
 | `ghp_auth_rate_limit_total` | Counter | Rate limiter rejections on auth endpoints (label: `endpoint`) |
+| `ghp_csrf_rejected_total` | Counter | Unsafe management requests refused with 403 by the CSRF check (label: `reason` — `cross_origin` when `Sec-Fetch-Site` or `Origin` names another origin, `missing_header` when a request authenticated by the session cookie carried neither). Each refusal also logs a `csrf_rejected` warning. |
 | `ghp_scope_unmapped_denied_total` | Counter | Scoped-token REST requests denied because no scope rule matched the method and path (labels: `token_type`, `method`) |
 | `ghp_block_anonymous_git_total` | Counter | Anonymous git requests blocked |
 | `ghp_block_anonymous_git_enabled` | Gauge | Whether anonymous git blocking is active (1 or 0) |

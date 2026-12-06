@@ -281,6 +281,9 @@ server:
   http_listen: ":80"           # HTTP-to-HTTPS redirect server
   management_host: ""          # hostname for management UI (e.g. ghp.example.com)
   base_url: ""                 # public base URL (e.g. https://ghp.example.com)
+                                #   Its origin is also trusted by the management host's
+                                #   cross-origin check, so browsers keep working behind a
+                                #   reverse proxy that rewrites Host.
   # trust_proxy_headers: false # honour Forwarded / X-Forwarded-Proto / X-Forwarded-Host
                                 #   for URL construction when base_url is unset. Set true
                                 #   only behind a trusted reverse proxy that strips and
