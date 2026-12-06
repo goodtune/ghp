@@ -126,6 +126,24 @@ func TestCSRF_BearerWinsOverCookie(t *testing.T) {
 	}
 }
 
+// A non-Bearer Authorization header (browsers attach Basic/Digest/Negotiate
+// themselves) does not exempt a cookie request from the missing-header rule.
+func TestCSRF_NonBearerAuthorizationNotExempt(t *testing.T) {
+	h, srv, logs := newCSRFTestHandler(t)
+	cookie := mustCreateSession(t, h, "user-1", "alice", "user")
+	req := httptest.NewRequest("POST", "/api/tokens", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: cookie})
+	req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	if !strings.Contains(logs.String(), "missing_header") {
+		t.Errorf("log lacks missing_header: %s", logs.String())
+	}
+}
+
 func TestAuthenticate_Method(t *testing.T) {
 	h := NewHandler(&config.Config{}, newTestStore(t), nil, slog.Default())
 	tok := mustCreateSession(t, h, "user-1", "alice", "user")

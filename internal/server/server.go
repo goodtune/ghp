@@ -916,11 +916,6 @@ func systemdListeners() ([]net.Listener, error) {
 	return listeners, nil
 }
 
-// managementProxyHandler wraps the API proxy handler for the management
-// host's GHES-style routes (/api/v3/ and /api/graphql). RequireGHPToken
-// rejects anonymous requests and native GitHub tokens (#296): without it the
-// management host is an open pass-through to api.github.com that shares the
-// instance's egress rate limit.
 // managementChain wraps the management mux. SessionUsernameMiddleware
 // authenticates the request once and records the session and its credential;
 // the CSRF middleware, innermost, reads them to refuse cross-origin unsafe
@@ -929,6 +924,11 @@ func managementChain(authHandler *auth.Handler, mux http.Handler) http.Handler {
 	return web.SessionUsernameMiddleware(authHandler)(web.SecurityHeadersMiddleware(authHandler.CSRFMiddleware(mux)))
 }
 
+// managementProxyHandler wraps the API proxy handler for the management
+// host's GHES-style routes (/api/v3/ and /api/graphql). RequireGHPToken
+// rejects anonymous requests and native GitHub tokens (#296): without it the
+// management host is an open pass-through to api.github.com that shares the
+// instance's egress rate limit.
 func managementProxyHandler(proxyHandler http.Handler, cfg *config.Config) http.Handler {
 	return forwardProxyRouteInfoMiddleware(proxy.RequireGHPToken(proxyHandler, cfg), cfg, netutil.IPHeader(cfg.Server.ClientIPHeader))
 }

@@ -121,10 +121,12 @@ func isSafeMethod(method string) bool {
 //     the cookie, and every browser in use sends at least Origin on a POST,
 //     so this closes the gap for browsers that send neither. The rule goes
 //     by the credential ghp authenticated with: a request that carries an
-//     Authorization header was not built by a cross-origin page (a browser
-//     will not attach one without a CORS preflight, which ghp never grants),
-//     so a cookie kept and replayed by a server-side client next to its
-//     token does not trip it.
+//     Authorization: Bearer header was not built by a cross-origin page (a
+//     script cannot add one without a CORS preflight, which ghp never
+//     grants), so a cookie kept and replayed by a server-side client next to
+//     its token does not trip it. Other schemes (Basic, Digest, Negotiate)
+//     are not exempt: browsers attach those themselves when they hold
+//     credentials for the origin, cross-origin form posts included.
 func (h *Handler) checkCSRF(r *http.Request) string {
 	if isSafeMethod(r.Method) {
 		return ""
@@ -135,13 +137,20 @@ func (h *Handler) checkCSRF(r *http.Request) string {
 	if r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Origin") != "" {
 		return ""
 	}
-	if r.Header.Get("Authorization") != "" {
+	if hasBearerAuthorization(r) {
 		return ""
 	}
 	if _, m := h.authResultFromRequest(r); m == MethodCookie {
 		return csrfReasonMissingHeader
 	}
 	return ""
+}
+
+// hasBearerAuthorization reports whether the request carries an
+// Authorization header with the Bearer scheme (case-insensitive).
+func hasBearerAuthorization(r *http.Request) bool {
+	v := r.Header.Get("Authorization")
+	return len(v) > 7 && strings.EqualFold(v[:7], "Bearer ")
 }
 
 // rejectCSRF writes the 403 refusal, logs it and counts it. It never logs
