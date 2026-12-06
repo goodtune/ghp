@@ -94,6 +94,7 @@ func TestHandleAdminEmbedsCanonicalPermissions(t *testing.T) {
 	loginReq := httptest.NewRequest("POST", "/auth/test-login",
 		strings.NewReader(`{"username":"alice","role":"admin"}`))
 	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.RemoteAddr = "127.0.0.1:40000" // test-login only answers loopback peers
 	loginRR := httptest.NewRecorder()
 	mux.ServeHTTP(loginRR, loginReq)
 	if loginRR.Code != http.StatusOK {

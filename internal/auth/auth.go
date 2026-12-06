@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -101,6 +102,11 @@ type Handler struct {
 	githubBaseURL    string // defaults to "https://github.com"
 	githubAPIBaseURL string // defaults to "https://api.github.com"
 
+	// forceDevMode is set by `ghp serve --force-dev-mode`. It lifts the
+	// loopback-only check on /auth/test-login. It is a CLI flag only, never
+	// a config key or environment variable.
+	forceDevMode bool
+
 	// cleanupCancel stops the background cleanup goroutine when the handler
 	// is shut down. Set by StartCleanup; nil if no cleanup is running.
 	cleanupCancel context.CancelFunc
@@ -158,6 +164,14 @@ func (h *Handler) SetTransport(rt http.RoundTripper) {
 	h.httpClient.Transport = rt
 }
 
+// SetForceDevMode records whether `ghp serve --force-dev-mode` is in use.
+// When true, /auth/test-login accepts requests from any peer, including
+// non-loopback peers and requests carrying forwarding headers. The override
+// is a CLI flag only, so that a leaked GHP_DEV_MODE cannot also switch it on.
+func (h *Handler) SetForceDevMode(force bool) {
+	h.forceDevMode = force
+}
+
 // secureCookies returns true when cookies should be sent with the Secure flag.
 // This is the case when TLS certificates are configured or when the BaseURL
 // uses an https:// scheme.
@@ -195,7 +209,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Dev-mode only: test login endpoint that bypasses GitHub OAuth.
 	if h.cfg.DevMode {
-		h.logger.Warn("dev mode enabled: /auth/test-login endpoint is active")
+		h.logger.Warn("dev mode enabled: /auth/test-login endpoint is active",
+			"force_dev_mode", h.forceDevMode)
 		mux.Handle("POST /auth/test-login", h.loginLimiter.Middleware(http.HandlerFunc(h.handleTestLogin)))
 	}
 }
@@ -686,6 +701,20 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 // handleTestLogin creates a test user and session without GitHub OAuth.
 // Only available when DevMode is enabled. This must never be used in production.
 func (h *Handler) handleTestLogin(w http.ResponseWriter, r *http.Request) {
+	if !h.forceDevMode {
+		if reason := testLoginRefusal(r); reason != "" {
+			h.logger.Warn("test_login_refused",
+				"remote_addr", r.RemoteAddr,
+				"reason", reason)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"message": "test-login is only available to loopback clients without forwarding headers; start ghp with --force-dev-mode to lift this",
+			})
+			return
+		}
+	}
+
 	var req struct {
 		Username string `json:"username"`
 		Role     string `json:"role"`
@@ -902,4 +931,31 @@ func (h *Handler) mainCallbackURL(r *http.Request) string {
 	}
 	trustProxy := h.cfg.Server.TrustProxyHeaders
 	return fmt.Sprintf("%s://%s/auth/github/callback", requestScheme(r, trustProxy), requestHost(r, trustProxy))
+}
+
+// testLoginRefusal returns why a test-login request must be refused, or ""
+// when it may proceed. The request must come straight from a loopback TCP
+// peer or over a unix socket, and must carry no forwarding header: a reverse
+// proxy on the same host would otherwise make every remote caller look
+// local. server.client_ip_header is deliberately never consulted.
+func testLoginRefusal(r *http.Request) string {
+	for _, hdr := range []string{"Forwarded", "X-Forwarded-For", "X-Real-IP"} {
+		if _, ok := r.Header[http.CanonicalHeaderKey(hdr)]; ok {
+			return "forwarding header " + hdr
+		}
+	}
+	if la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && la != nil {
+		if n := la.Network(); n == "unix" || n == "unixpacket" {
+			return ""
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return "non-loopback peer"
+	}
+	return ""
 }

@@ -102,6 +102,7 @@ func TestHandleTestLogin_BodyTooLarge(t *testing.T) {
 	// Body must be valid-looking JSON so the decoder reads past the 1 MB limit.
 	body := strings.NewReader(`{"username":"` + strings.Repeat("x", maxRequestBodySize) + `"}`)
 	req := httptest.NewRequest("POST", "/auth/test-login", body)
+	req.RemoteAddr = "127.0.0.1:40000" // test-login only answers loopback peers
 	w := httptest.NewRecorder()
 	h.handleTestLogin(w, req)
 
@@ -115,6 +116,7 @@ func TestHandleTestLogin_InvalidJSON(t *testing.T) {
 	h := NewHandler(cfg, newTestStore(t), nil, slog.Default())
 
 	req := httptest.NewRequest("POST", "/auth/test-login", strings.NewReader("not valid json"))
+	req.RemoteAddr = "127.0.0.1:40000" // test-login only answers loopback peers
 	w := httptest.NewRecorder()
 	h.handleTestLogin(w, req)
 
