@@ -56,6 +56,9 @@ test.describe("Auth API", () => {
       baseURL: BASE_URL,
       extraHTTPHeaders: {
         Cookie: `ghp_session=${sessionToken}`,
+        // A browser sends Origin on every POST; ghp refuses a
+        // cookie-authenticated POST without it or Sec-Fetch-Site.
+        Origin: BASE_URL,
       },
     });
 
@@ -67,6 +70,29 @@ test.describe("Auth API", () => {
     const statusResp = await ctx.get("/auth/status");
     // After logout the cookie was cleared, so this returns 401.
     expect(statusResp.status()).toBe(401);
+    await ctx.dispose();
+  });
+
+  test("cookie POST without browser headers is refused", async ({
+    context,
+  }) => {
+    const { sessionToken } = await loginTestUser(context);
+    const ctx = await request.newContext({
+      baseURL: BASE_URL,
+      extraHTTPHeaders: { Cookie: `ghp_session=${sessionToken}` },
+    });
+
+    const resp = await ctx.post("/auth/logout");
+    expect(resp.status()).toBe(403);
+    expect((await resp.json()).message).toBe("cross-origin request refused");
+
+    const cross = await ctx.post("/auth/logout", {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(cross.status()).toBe(403);
+
+    // The session survived both attempts.
+    expect((await ctx.get("/auth/status")).status()).toBe(200);
     await ctx.dispose();
   });
 
