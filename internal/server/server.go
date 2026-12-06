@@ -602,7 +602,7 @@ func (s *Server) Run(ctx context.Context) error {
 		codeloadHandler: accessLogHandler(backend.Codeload, withRouteInfo(codeloadHandler), aw, clientIPHeader),
 		lfsHandler:      accessLogHandler(backend.LFS, withRouteInfo(lfsHandler), aw, clientIPHeader),
 		copilotHandler:  accessLogHandler(backend.Copilot, withRouteInfo(copilotPassthrough), aw, clientIPHeader),
-		mgmtHandler:     accessLogHandler(backend.Mgmt, web.SessionUsernameMiddleware(authHandler)(web.SecurityHeadersMiddleware(mux)), aw, clientIPHeader),
+		mgmtHandler:     accessLogHandler(backend.Mgmt, managementChain(authHandler, mux), aw, clientIPHeader),
 		managementHost:  s.cfg.Server.ManagementHost,
 	})
 
@@ -921,6 +921,14 @@ func systemdListeners() ([]net.Listener, error) {
 // rejects anonymous requests and native GitHub tokens (#296): without it the
 // management host is an open pass-through to api.github.com that shares the
 // instance's egress rate limit.
+// managementChain wraps the management mux. SessionUsernameMiddleware
+// authenticates the request once and records the session and its credential;
+// the CSRF middleware, innermost, reads them to refuse cross-origin unsafe
+// requests and cookie-authenticated ones without a browser header.
+func managementChain(authHandler *auth.Handler, mux http.Handler) http.Handler {
+	return web.SessionUsernameMiddleware(authHandler)(web.SecurityHeadersMiddleware(authHandler.CSRFMiddleware(mux)))
+}
+
 func managementProxyHandler(proxyHandler http.Handler, cfg *config.Config) http.Handler {
 	return forwardProxyRouteInfoMiddleware(proxy.RequireGHPToken(proxyHandler, cfg), cfg, netutil.IPHeader(cfg.Server.ClientIPHeader))
 }

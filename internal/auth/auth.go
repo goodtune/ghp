@@ -97,6 +97,10 @@ type Handler struct {
 	// It has a finite timeout to prevent goroutine/connection leaks.
 	httpClient *http.Client
 
+	// crossOrigin is the Fetch Metadata / Origin check applied to unsafe
+	// management requests (see csrf.go).
+	crossOrigin *http.CrossOriginProtection
+
 	// Overridable base URLs for GitHub endpoints (used in tests).
 	githubBaseURL    string // defaults to "https://github.com"
 	githubAPIBaseURL string // defaults to "https://api.github.com"
@@ -125,6 +129,7 @@ func NewHandler(cfg *config.Config, store database.Store, enc *crypto.Encryptor,
 		deviceStartLimiter: NewIPRateLimiter(10, time.Minute, "/cli/auth/device", clientIPHeader, logger),
 		devicePollLimiter:  NewIPRateLimiter(600, time.Minute, "/cli/auth/device/token", clientIPHeader, logger),
 		httpClient:         &http.Client{Timeout: authHTTPTimeout},
+		crossOrigin:        newCrossOriginProtection(cfg.Server.BaseURL),
 	}
 	if cfg.Auth.JWTPrivateKey != "" || cfg.Auth.JWTPrivateKeyFile != "" {
 		var pemData string
@@ -202,24 +207,36 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 // GetSession returns the session for the given request, or nil.
 func (h *Handler) GetSession(r *http.Request) *Session {
-	// Check cookie first.
+	s, _ := h.Authenticate(r)
+	return s
+}
+
+// Authenticate returns the session for the given request and the credential
+// that authenticated it. An "Authorization: Bearer ghpr_…" header, when
+// present, is the credential and the cookie is ignored: a server-side client
+// may replay cookies it was sent next to its token, and a Bearer request
+// cannot be forged across origins. Otherwise the ghp_session cookie is used.
+func (h *Handler) Authenticate(r *http.Request) (*Session, Method) {
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ghpr_") {
+		if s := h.lookupSession(r.Context(), strings.TrimPrefix(auth, "Bearer ")); s != nil {
+			return s, MethodBearer
+		}
+		return nil, MethodNone
+	}
+
 	if cookie, err := r.Cookie(SessionCookieName); err == nil {
-		return h.lookupSession(r.Context(), cookie.Value)
+		if s := h.lookupSession(r.Context(), cookie.Value); s != nil {
+			return s, MethodCookie
+		}
 	}
 
-	// Check Authorization header for service tokens (CLI usage).
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ghpr_") {
-		return h.lookupSession(r.Context(), strings.TrimPrefix(auth, "Bearer "))
-	}
-
-	return nil
+	return nil, MethodNone
 }
 
 // RequireAuth is middleware that enforces authentication.
 func (h *Handler) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session := h.GetSession(r)
+		session, _ := h.authResultFromRequest(r)
 		if session == nil {
 			http.Error(w, `{"message":"Authentication required"}`, http.StatusUnauthorized)
 			return

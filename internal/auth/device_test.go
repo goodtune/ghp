@@ -88,6 +88,7 @@ func TestDevicePoll_PendingThenApproved(t *testing.T) {
 	form.Set("action", "approve")
 	decisionReq := httptest.NewRequest("POST", "/cli/auth/decision", strings.NewReader(form.Encode()))
 	decisionReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	decisionReq.Header.Set("Sec-Fetch-Site", "same-origin")
 	decisionReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessToken})
 	decisionW := httptest.NewRecorder()
 	h.handleDeviceDecision(decisionW, decisionReq)
@@ -158,6 +159,7 @@ func TestDevicePoll_Denied(t *testing.T) {
 	form.Set("action", "deny")
 	dr := httptest.NewRequest("POST", "/cli/auth/decision", strings.NewReader(form.Encode()))
 	dr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	dr.Header.Set("Sec-Fetch-Site", "same-origin")
 	dr.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessToken})
 	h.handleDeviceDecision(httptest.NewRecorder(), dr)
 
@@ -340,6 +342,7 @@ func TestDeviceDecision_RequiresSession(t *testing.T) {
 	form.Set("action", "approve")
 	req := httptest.NewRequest("POST", "/cli/auth/decision", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	w := httptest.NewRecorder()
 	h.handleDeviceDecision(w, req)
 	if w.Code != http.StatusUnauthorized {

@@ -294,11 +294,18 @@ func (h *Handler) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 	renderDeviceVerify(w, h.logger, data)
 }
 
-// handleDeviceDecision processes the approve/deny form submission. Same-
-// origin protection is provided by the SameSite=Lax session cookie (the
-// cookie is not sent on cross-site POSTs), and the user_code itself is a
-// short-lived secret known only to the CLI and the user.
+// handleDeviceDecision processes the approve/deny form submission. The
+// management host's CSRF middleware refuses cross-origin posts (Fetch
+// Metadata, then Origin) and cookie-authenticated posts that carry neither
+// header; the same check runs here too, because this handler reads the
+// session itself rather than through RequireAuth. SameSite=Lax alone is not
+// enough: it lets same-site pages, such as a sibling subdomain, post with the
+// cookie. The user_code is also a short-lived secret known only to the CLI
+// and the user.
 func (h *Handler) handleDeviceDecision(w http.ResponseWriter, r *http.Request) {
+	if !h.enforceCSRF(w, r) {
+		return
+	}
 	session := h.GetSession(r)
 	if session == nil {
 		http.Error(w, "Authentication required", http.StatusUnauthorized)
