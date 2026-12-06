@@ -1113,3 +1113,46 @@ func TestUpstreamFirstByteDuration(t *testing.T) {
 		t.Errorf("sample count grew by %d, want 1", got)
 	}
 }
+
+func TestSetDevMode_Gauges(t *testing.T) {
+	tests := []struct {
+		name                    string
+		enabled, forced         bool
+		wantEnabled, wantForced float64
+	}{
+		{name: "off", wantEnabled: 0, wantForced: 0},
+		{name: "on", enabled: true, wantEnabled: 1, wantForced: 0},
+		{name: "on and forced", enabled: true, forced: true, wantEnabled: 1, wantForced: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			SetDevMode(tt.enabled, tt.forced)
+			if got := getGaugeValue(t, DevModeEnabled); got != tt.wantEnabled {
+				t.Errorf("ghp_dev_mode_enabled = %v, want %v", got, tt.wantEnabled)
+			}
+			if got := getGaugeValue(t, DevModeForced); got != tt.wantForced {
+				t.Errorf("ghp_dev_mode_forced = %v, want %v", got, tt.wantForced)
+			}
+		})
+	}
+}
+
+func TestDevModeGauges_Exported(t *testing.T) {
+	SetDevMode(true, false)
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"ghp_dev_mode_enabled": 1, "ghp_dev_mode_forced": 0}
+	for _, mf := range mfs {
+		if v, ok := want[mf.GetName()]; ok {
+			if got := mf.GetMetric()[0].GetGauge().GetValue(); got != v {
+				t.Errorf("%s = %v, want %v", mf.GetName(), got, v)
+			}
+			delete(want, mf.GetName())
+		}
+	}
+	for name := range want {
+		t.Errorf("%s not exported", name)
+	}
+}
