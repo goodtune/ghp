@@ -63,7 +63,12 @@ services:
   ghp:
     image: ghcr.io/goodtune/ghp:latest-arm64
     container_name: ghp
-    command: ["serve"]
+    # Dev mode refuses non-loopback listeners, and the container must bind
+    # all interfaces for the published port to reach it. Docker's port
+    # mapping also makes every caller look non-loopback to /auth/test-login.
+    # --force-dev-mode lifts both checks; the port is published on the
+    # host for local development only.
+    command: ["serve", "--force-dev-mode"]
     depends_on:
       vault-init:
         condition: service_completed_successfully
