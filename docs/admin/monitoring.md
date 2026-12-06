@@ -284,9 +284,24 @@ See [Git Cache](../features/git-cache.md) for configuration details.
 | `ghp_scope_unmapped_denied_total` | Counter | Scoped-token REST requests denied because no scope rule matched the method and path (labels: `token_type`, `method`) |
 | `ghp_block_anonymous_git_total` | Counter | Anonymous git requests blocked |
 | `ghp_block_anonymous_git_enabled` | Gauge | Whether anonymous git blocking is active (1 or 0) |
+| `ghp_dev_mode_enabled` | Gauge | Whether dev mode is on (1 or 0). Set once at startup |
+| `ghp_dev_mode_forced` | Gauge | Whether `ghp serve` runs with `--force-dev-mode` (1 or 0). Set once at startup |
 | `ghp_management_host_rejected_total` | Counter | Requests to the management host's `/api/v3/` and `/api/graphql` paths rejected for lack of a GHP-issued token (label: `reason` — `anonymous` (401) or `native_token` (403)) |
 | `ghp_cli_auth_device_started_total` | Counter | CLI device-authorization requests initiated (one per `ghp auth login` invocation) |
 | `ghp_cli_auth_device_completed_total` | Counter | CLI device-authorization requests that reached a terminal state (label: `result` — `approved`, `denied`, or `expired`) |
+
+Dev mode lets anyone who can reach the server sign in as any user, including
+admin, so it must never be on in production. A suggested alert for every
+production instance:
+
+```yaml
+- alert: GhpDevModeEnabled
+  expr: ghp_dev_mode_enabled == 1
+  labels:
+    severity: critical
+  annotations:
+    summary: "ghp is running in dev mode on {{ $labels.instance }}"
+```
 
 #### Release Controls Metrics
 

@@ -81,6 +81,17 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 }
 
+// pageData adds the fields that every page template reads to data. Every
+// page is rendered through it so that none can leave out the dev mode
+// banner (#400).
+func (h *Handler) pageData(data map[string]interface{}) map[string]interface{} {
+	if data == nil {
+		data = map[string]interface{}{}
+	}
+	data["DevMode"] = h.devMode
+	return data
+}
+
 func (h *Handler) handleIndex(w http.ResponseWriter, r *http.Request) {
 	session := h.auth.GetSession(r)
 	if session == nil {
@@ -97,7 +108,7 @@ func (h *Handler) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"AppsJSON": template.JS(appsJSON),
 	}
 
-	if err := h.templates.ExecuteTemplate(w, "dashboard.html", data); err != nil {
+	if err := h.templates.ExecuteTemplate(w, "dashboard.html", h.pageData(data)); err != nil {
 		h.logger.Error("template execution failed", "error", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
@@ -107,7 +118,7 @@ func (h *Handler) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	session := h.auth.GetSession(r)
 	if session == nil {
 		if h.devMode {
-			if err := h.templates.ExecuteTemplate(w, "admin-login.html", nil); err != nil {
+			if err := h.templates.ExecuteTemplate(w, "admin-login.html", h.pageData(nil)); err != nil {
 				h.logger.Error("template execution failed", "error", err)
 				http.Error(w, "Internal error", http.StatusInternalServerError)
 			}
@@ -136,7 +147,7 @@ func (h *Handler) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"PermissionNamesJSON": template.JS(permNamesJSON),
 	}
 
-	if err := h.templates.ExecuteTemplate(w, "admin.html", data); err != nil {
+	if err := h.templates.ExecuteTemplate(w, "admin.html", h.pageData(data)); err != nil {
 		h.logger.Error("template execution failed", "error", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
@@ -152,7 +163,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	data := map[string]interface{}{
 		"Version": h.version,
 	}
-	if err := h.templates.ExecuteTemplate(w, "login.html", data); err != nil {
+	if err := h.templates.ExecuteTemplate(w, "login.html", h.pageData(data)); err != nil {
 		h.logger.Error("template execution failed", "error", err)
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 	}
