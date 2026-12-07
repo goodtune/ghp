@@ -10,7 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	io_prometheus_client "github.com/prometheus/client_model/go"
+
 	"github.com/goodtune/ghp/internal/config"
+	"github.com/goodtune/ghp/internal/metrics"
 )
 
 func TestIsLocalAddr(t *testing.T) {
@@ -172,4 +176,32 @@ func TestRun_ForceWithoutDevModeWarns(t *testing.T) {
 	if !strings.Contains(logs.String(), "force_dev_mode_without_dev_mode") {
 		t.Errorf("expected a warning when --force-dev-mode is set without dev mode; logs:\n%s", logs.String())
 	}
+}
+
+func TestRun_SetsDevModeForcedGauge(t *testing.T) {
+	for _, force := range []bool{true, false} {
+		s, _ := newDevModeTestServer("127.0.0.1:0", true, force)
+		s.cfg.Database.Driver = "sqlite"
+		s.cfg.Database.DSN = t.TempDir() + "/nonexistent/dir/ghp.db"
+		_ = s.Run(context.Background())
+		want := 0.0
+		if force {
+			want = 1
+		}
+		if got := gaugeValue(t, metrics.DevModeForced); got != want {
+			t.Errorf("force=%v: ghp_dev_mode_forced = %v, want %v", force, got, want)
+		}
+		if got := gaugeValue(t, metrics.DevModeEnabled); got != 1 {
+			t.Errorf("force=%v: ghp_dev_mode_enabled = %v, want 1", force, got)
+		}
+	}
+}
+
+func gaugeValue(t *testing.T, g prometheus.Gauge) float64 {
+	t.Helper()
+	var m io_prometheus_client.Metric
+	if err := g.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetGauge().GetValue()
 }

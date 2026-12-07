@@ -275,9 +275,7 @@ func (s *Server) backfillTokenAppID(ctx context.Context, store database.Store, a
 // Run starts the server and blocks until shutdown.
 func (s *Server) Run(ctx context.Context) error {
 	metrics.SetBuildInfo(s.version)
-	// ghp_dev_mode_forced stays 0 until ghp serve has a --force-dev-mode flag
-	// to wire to it.
-	metrics.SetDevMode(s.cfg.DevMode, false)
+	metrics.SetDevMode(s.cfg.DevMode, s.forceDevMode)
 
 	if s.forceDevMode && !s.cfg.DevMode {
 		s.logger.Warn("force_dev_mode_without_dev_mode",
