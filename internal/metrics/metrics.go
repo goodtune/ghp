@@ -108,6 +108,15 @@ var (
 		Help: "Total number of requests rejected by the auth rate limiter, by endpoint.",
 	}, []string{"endpoint"})
 
+	// CSRFRejectedTotal counts unsafe management requests refused by the
+	// CSRF check. The "reason" label is "cross_origin" (Sec-Fetch-Site or
+	// Origin names another origin) or "missing_header" (a cookie-
+	// authenticated request carried neither header).
+	CSRFRejectedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ghp_csrf_rejected_total",
+		Help: "Total number of unsafe management requests refused by the CSRF check, by reason.",
+	}, []string{"reason"})
+
 	// ReleasesRedirectHeadCheckTotal counts the outcomes of HEAD requests
 	// made to the redirect target when releases.redirect_head_check is enabled.
 	// The "result" label is one of "found" (non-404 response, redirect proceeds),

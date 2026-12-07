@@ -5,8 +5,13 @@ import { ensureAppExists, loginTestUser } from "./helpers";
 // validates client-side with the server's rules, and renders server
 // rejections in the form.
 
+// page.request shares the browser's cookies but, unlike the browser, sends no
+// Fetch Metadata; ghp refuses cookie-authenticated posts without it (#17).
+const SAME_ORIGIN = { "Sec-Fetch-Site": "same-origin" };
+
 async function createToken(page: Page, session: string, scopes: string) {
   const resp = await page.request.post("/api/tokens", {
+    headers: SAME_ORIGIN,
     data: { duration: "24h", scopes, session_id: session },
   });
   expect(resp.ok(), await resp.text()).toBeTruthy();
@@ -106,6 +111,7 @@ test.describe("Admin - token scope edit", () => {
   test("server rejects a crafted PATCH with a legacy alias", async ({ page }) => {
     const id = await createToken(page, `edit-alias-${Date.now()}`, "contents:read");
     const resp = await page.request.patch(`/api/tokens/${id}`, {
+      headers: SAME_ORIGIN,
       data: { scopes: { pulls: "write" } },
     });
     expect(resp.status()).toBe(400);

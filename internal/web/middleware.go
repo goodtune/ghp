@@ -10,11 +10,14 @@ import (
 // SessionUsernameMiddleware injects the session username and user ID into the
 // access log context slots so that management requests are attributed to the
 // logged-in user. The username slot receives the GitHub login; the user ID
-// slot receives the internal database identifier.
+// slot receives the internal database identifier. It also records the session
+// and the credential that authenticated it in the request context, where the
+// CSRF middleware reads them.
 func SessionUsernameMiddleware(ah *auth.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if session := ah.GetSession(r); session != nil {
+			r, session := ah.WithAuthenticatedSession(r)
+			if session != nil {
 				proxy.SetUsername(r, session.Username)
 				proxy.SetUserID(r, session.UserID)
 			}
