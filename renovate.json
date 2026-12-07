@@ -3,6 +3,12 @@
   "extends": [
     "config:recommended"
   ],
+  "ignorePresets": [
+    "group:recommended"
+  ],
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
   "labels": [
     "dependencies"
   ]
