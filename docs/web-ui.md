@@ -11,6 +11,10 @@ OAuth flow.
 In dev mode, the login page shows a test-login form that creates a session
 directly — no GitHub OAuth required.
 
+While dev mode is on, every page shows a red banner across the top: anyone who
+can reach the server can sign in as any user, including admin. Dev mode must
+never be used in production.
+
 ## Dashboard
 
 After signing in, the dashboard shows:

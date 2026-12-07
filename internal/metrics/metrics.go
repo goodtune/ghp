@@ -161,6 +161,21 @@ var (
 		Help: "Set to 1 when anonymous git blocking (block.anonymous_git) is enabled, 0 otherwise.",
 	})
 
+	// DevModeEnabled is 1 while the server runs in dev mode, which lets
+	// anyone who can reach it sign in as any user. Set once at startup by
+	// SetDevMode; dev mode can't be reloaded.
+	DevModeEnabled = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ghp_dev_mode_enabled",
+		Help: "Set to 1 when dev mode (dev_mode) is enabled, 0 otherwise. Never 1 in production.",
+	})
+
+	// DevModeForced is 1 while dev mode runs with ghp serve --force-dev-mode,
+	// which lifts its loopback-only guard. Set once at startup by SetDevMode.
+	DevModeForced = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ghp_dev_mode_forced",
+		Help: "Set to 1 when ghp serve runs with --force-dev-mode, 0 otherwise.",
+	})
+
 	// BlockAnonymousGitTotal counts the number of anonymous git requests
 	// that were short-circuited before egressing to GitHub.
 	BlockAnonymousGitTotal = promauto.NewCounter(prometheus.CounterOpts{
@@ -681,6 +696,20 @@ func ObserveClientRequest(client, backendName, tokenType string, status int) {
 		tokenType = "unknown"
 	}
 	ClientRequestTotal.WithLabelValues(client, backendName, tokenType, strconv.Itoa(status)).Inc()
+}
+
+// SetDevMode sets the dev mode gauges. It should be called once at server
+// startup.
+func SetDevMode(enabled, forced bool) {
+	DevModeEnabled.Set(boolGauge(enabled))
+	DevModeForced.Set(boolGauge(forced))
+}
+
+func boolGauge(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // SetBuildInfo records build metadata as a gauge with a constant value of 1.
