@@ -41,6 +41,7 @@ func signIn(t *testing.T, mux *http.ServeMux, role string) []*http.Cookie {
 	req := httptest.NewRequest("POST", "/auth/test-login",
 		strings.NewReader(`{"username":"alice","role":"`+role+`"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:40000" // test-login only answers loopback peers
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {

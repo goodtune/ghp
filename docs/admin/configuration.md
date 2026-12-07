@@ -11,7 +11,7 @@ values from the config file.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `GHP_ENCRYPTION_KEY` | AES-256-GCM key for encrypting GitHub tokens at rest (required for sqlite/postgres; not needed for vault) | |
-| `GHP_DEV_MODE` | Enable test endpoints — never use in production | `false` |
+| `GHP_DEV_MODE` | Enable test endpoints — never use in production. Requires loopback or unix-socket listeners; see [Dev mode](#dev-mode) | `false` |
 | `GHP_ADMINS` | Comma-separated list of admin GitHub usernames | |
 
 ### Database
@@ -401,6 +401,27 @@ admins:
 
 dev_mode: false                # enable test endpoints (never use in production)
 ```
+
+## Dev Mode
+
+!!! warning "Never enable dev mode on a production server"
+    `dev_mode` enables `/auth/test-login`, which creates a session for any
+    user and any role, admin included, with no authentication.
+
+When `dev_mode` is on:
+
+- `ghp serve` refuses to start if a listener serving the proxy and web UI
+  (`server.listen`, `server.https_listen`, or a systemd socket) is bound to
+  anything other than a loopback address or a unix socket. Note that the
+  default `server.listen` of `:8080` binds all interfaces and is refused; use
+  `127.0.0.1:8080`. The redirect (`server.http_listen`) and metrics listeners
+  are not checked.
+- `/auth/test-login` answers `403` unless the client is a loopback or
+  unix-socket peer, and to any request with a `Forwarded`, `X-Forwarded-For`
+  or `X-Real-IP` header. `server.client_ip_header` is not trusted for this.
+
+`ghp serve --force-dev-mode` lifts both rules. It is deliberately a
+command-line flag only: there is no config key or environment variable.
 
 ## Encryption Key
 

@@ -59,6 +59,11 @@ type Server struct {
 	logProvider otellog.LoggerProvider
 	store       database.Store
 	migrate     bool
+
+	// forceDevMode is set by `ghp serve --force-dev-mode`. It lets a
+	// dev-mode server start on non-loopback listeners and lifts the
+	// loopback-only check on /auth/test-login. It is a CLI flag only.
+	forceDevMode bool
 }
 
 // New creates a new Server. logProvider is the OpenTelemetry LoggerProvider
@@ -69,6 +74,63 @@ func New(cfg *config.Config, configPath string, version string, logger *slog.Log
 		logProvider = noop.NewLoggerProvider()
 	}
 	return &Server{cfg: cfg, configPath: configPath, version: version, logger: logger, logProvider: logProvider, migrate: migrate}
+}
+
+// SetForceDevMode records whether `ghp serve --force-dev-mode` is in use.
+// Call it before Run.
+func (s *Server) SetForceDevMode(force bool) {
+	s.forceDevMode = force
+}
+
+// isLocalAddr reports whether a listener address is reachable only from this
+// host: a unix socket, or a TCP address whose IP is a loopback address.
+// Wildcard addresses (0.0.0.0, ::) are not local.
+func isLocalAddr(a net.Addr) bool {
+	if a == nil {
+		return false
+	}
+	switch addr := a.(type) {
+	case *net.UnixAddr:
+		return true
+	case *net.TCPAddr:
+		return addr.IP != nil && addr.IP.IsLoopback()
+	}
+	if n := a.Network(); n == "unix" || n == "unixpacket" {
+		return true
+	}
+	host, _, err := net.SplitHostPort(a.String())
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// checkDevModeListeners enforces the dev-mode loopback rule on the listeners
+// that serve the main handler. Dev mode hands out unauthenticated sessions
+// for any role through /auth/test-login, so it must not be reachable from
+// other hosts. When dev mode is on and a listener is not local, it returns
+// an error naming the address and the override flag; with --force-dev-mode
+// it logs at Error level for each such listener and returns nil. The caller
+// closes the listeners when an error is returned.
+func (s *Server) checkDevModeListeners(lns ...net.Listener) error {
+	if !s.cfg.DevMode {
+		return nil
+	}
+	for _, ln := range lns {
+		if ln == nil || isLocalAddr(ln.Addr()) {
+			continue
+		}
+		addr := ln.Addr().String()
+		if s.forceDevMode {
+			s.logger.Error("dev_mode_non_loopback_listener",
+				"listen", addr,
+				"msg", "dev mode is enabled on a listener reachable from other hosts because --force-dev-mode is set; /auth/test-login grants unauthenticated sessions")
+			continue
+		}
+		return fmt.Errorf("dev mode refuses to listen on non-loopback address %s: bind to 127.0.0.1, ::1 or a unix socket, or start with --force-dev-mode to override", addr)
+	}
+	return nil
 }
 
 // mustParseURL parses a URL and panics on failure. Only for compile-time constants.
@@ -213,9 +275,12 @@ func (s *Server) backfillTokenAppID(ctx context.Context, store database.Store, a
 // Run starts the server and blocks until shutdown.
 func (s *Server) Run(ctx context.Context) error {
 	metrics.SetBuildInfo(s.version)
-	// ghp_dev_mode_forced stays 0 until ghp serve has a --force-dev-mode flag
-	// to wire to it.
-	metrics.SetDevMode(s.cfg.DevMode, false)
+	metrics.SetDevMode(s.cfg.DevMode, s.forceDevMode)
+
+	if s.forceDevMode && !s.cfg.DevMode {
+		s.logger.Warn("force_dev_mode_without_dev_mode",
+			"msg", "--force-dev-mode has no effect because dev mode is off")
+	}
 
 	// Open database.
 	var store database.Store
@@ -394,6 +459,7 @@ func (s *Server) Run(ctx context.Context) error {
 	defer lifecycleCancel()
 
 	authHandler := auth.NewHandler(s.cfg, store, enc, s.logger)
+	authHandler.SetForceDevMode(s.forceDevMode)
 	// Periodically purge expired sessions, oauth_states, and
 	// cli_device_authorizations rows so the tables don't grow unbounded.
 	authHandler.StartCleanup(lifecycleCtx)
@@ -744,6 +810,14 @@ func (s *Server) serveTLS(ctx context.Context, handler http.Handler) error {
 		}
 	}
 
+	if err := s.checkDevModeListeners(httpsLn); err != nil {
+		httpsLn.Close()
+		if httpLn != nil {
+			httpLn.Close()
+		}
+		return err
+	}
+
 	tlsLn := tls.NewListener(httpsLn, tlsCfg)
 
 	// Set TLSConfig so HTTP/2 is auto-configured by net/http.
@@ -809,6 +883,10 @@ func (s *Server) servePlain(ctx context.Context, handler http.Handler) error {
 	ln, err := s.createListener()
 	if err != nil {
 		return fmt.Errorf("creating listener: %w", err)
+	}
+	if err := s.checkDevModeListeners(ln); err != nil {
+		ln.Close()
+		return err
 	}
 
 	httpServer := &http.Server{Handler: handler}

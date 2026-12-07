@@ -35,6 +35,23 @@ Dev mode (`GHP_DEV_MODE=true`) enables:
 - `/auth/test-login` endpoint — creates a test session without GitHub OAuth
 - Built-in admin login form at `/admin` for quick access
 
+Because test-login hands out a session for any role, admin included, without
+authentication, dev mode is restricted to loopback:
+
+- `ghp serve` refuses to start when a listener serving the proxy and web UI
+  (`server.listen`, `server.https_listen` or a systemd socket) is bound to
+  anything other than a loopback address (`127.0.0.1`, `::1`) or a unix
+  socket. Wildcard addresses such as `:8080` or `0.0.0.0:8080` are refused.
+- `/auth/test-login` answers `403` to any client that is not a loopback or
+  unix-socket peer, and to any request carrying a `Forwarded`,
+  `X-Forwarded-For` or `X-Real-IP` header. `server.client_ip_header` is never
+  trusted for this check.
+
+`ghp serve --force-dev-mode` lifts both checks and logs an error for each
+non-loopback listener. It is a command-line flag only, with no config key or
+environment variable, so that a stray `GHP_DEV_MODE` cannot switch it on too.
+Use it only where you need it, such as the Docker Compose setup below.
+
 ### Quick Dev Setup (SQLite)
 
 Generate an encryption key:
@@ -46,7 +63,7 @@ Start the server:
     export GHP_DEV_MODE=true
     export GHP_DATABASE_DRIVER=sqlite
     export GHP_DATABASE_DSN=ghp.db
-    export GHP_SERVER_LISTEN=:8080
+    export GHP_SERVER_LISTEN=127.0.0.1:8080
     export GHP_GITHUB_CLIENT_ID=unused
     export GHP_GITHUB_CLIENT_SECRET=unused
 
@@ -89,6 +106,11 @@ This brings up three containers:
 | `ghp-vault` | Vault dev server (in-memory, unsealed) | `localhost:8200` |
 | `ghp-vault-init` | One-shot init that configures AppRole auth and policies | — |
 | `ghp` | GHP server with Vault backend in dev mode | `localhost:8080` |
+
+The `ghp` service runs `ghp serve --force-dev-mode`: inside the container it
+must listen on all interfaces for the published port to work, and Docker's
+port mapping makes every caller look non-loopback, so without the flag dev
+mode would refuse to start. Keep the published port on your own machine.
 
 All credentials are pre-configured with fixed values — no manual copying
 required. The init container enables AppRole auth, writes a `ghp` policy

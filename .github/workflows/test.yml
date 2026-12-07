@@ -115,13 +115,13 @@ jobs:
           GHP_DATABASE_DRIVER: sqlite
           GHP_DATABASE_DSN: /tmp/ghp-test.db
           GHP_ENCRYPTION_KEY: ${{ steps.enckey.outputs.key }}
-          GHP_SERVER_LISTEN: ":8080"
+          GHP_SERVER_LISTEN: "127.0.0.1:8080"
           GHP_DEV_MODE: "true"
           GHP_GITHUB_CLIENT_ID: "test-client-id"
           GHP_GITHUB_CLIENT_SECRET: "test-client-secret"
           GHP_WEBHOOKS_ENABLED: "true"
           GHP_WEBHOOKS_NATS_STORE_DIR: /tmp/ghp-test-nats
-          GHP_SERVER_BASE_URL: http://localhost:8080
+          GHP_SERVER_BASE_URL: http://127.0.0.1:8080
         run: |
           ./ghp serve &
           SERVER_PID=$!
@@ -129,7 +129,7 @@ jobs:
 
           # Wait for server to be ready.
           for i in $(seq 1 30); do
-            if curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/auth/status 2>/dev/null | grep -q '^[2-4]'; then
+            if curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/auth/status 2>/dev/null | grep -q '^[2-4]'; then
               echo "Server is ready"
               break
             fi
@@ -145,7 +145,7 @@ jobs:
         id: playwright
         working-directory: e2e
         env:
-          GHP_BASE_URL: http://localhost:8080
+          GHP_BASE_URL: http://127.0.0.1:8080
         run: npx playwright test
         continue-on-error: true
 

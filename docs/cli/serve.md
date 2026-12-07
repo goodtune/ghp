@@ -2,7 +2,7 @@
 
 Start the ghp server.
 
-    ghp serve [--config path/to/config.yaml] [--migrate]
+    ghp serve [--config path/to/config.yaml] [--migrate] [--force-dev-mode]
 
 ## Description
 
@@ -24,6 +24,15 @@ reloaded without a restart by sending `SIGUSR1` — see
 |------|-------------|
 | `--config` | Path to server configuration file (or set `GHP_CONFIG`) |
 | `--migrate` | Automatically apply pending database migrations before starting |
+| `--force-dev-mode` | In dev mode, start on non-loopback listeners and serve `/auth/test-login` to any client. Unsafe; there is no config key or environment variable for it. Has no effect when dev mode is off |
+
+## Dev Mode
+
+With `dev_mode` on, `ghp serve` refuses to start unless every listener serving
+the proxy and web UI is bound to a loopback address or a unix socket, and
+`/auth/test-login` answers only loopback clients without forwarding headers.
+`--force-dev-mode` lifts both checks. See
+[Development](../development.md#dev-mode).
 
 ## Server Modes
 
@@ -49,7 +58,8 @@ The server supports systemd readiness notification (`Type=notify`): it sends
 
 Development:
 
-    GHP_DEV_MODE=true GHP_DATABASE_DRIVER=sqlite GHP_DATABASE_DSN=ghp.db \
+    GHP_DEV_MODE=true GHP_SERVER_LISTEN=127.0.0.1:8080 \
+      GHP_DATABASE_DRIVER=sqlite GHP_DATABASE_DSN=ghp.db \
       GHP_ENCRYPTION_KEY=$(openssl rand -hex 32) \
       ghp serve --migrate
 
