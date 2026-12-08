@@ -16,6 +16,8 @@ concurrency:
 jobs:
   deploy:
     name: Deploy to GitHub Pages
+    # The published docs follow the latest full release, not pre-releases.
+    if: ${{ !github.event.release.prerelease }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

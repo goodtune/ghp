@@ -61,6 +61,12 @@ checksum:
   name_template: checksums.txt
   algorithm: sha256
 
+release:
+  # Keep semver pre-release tags (-beta.N, -rc.N, ...) flagged as pre-releases
+  # when GoReleaser edits the published release, and never make them Latest.
+  prerelease: auto
+  make_latest: "{{ if .Prerelease }}false{{ else }}true{{ end }}"
+
 changelog:
   sort: asc
   filters:
@@ -73,7 +79,8 @@ dockers_v2:
       - "ghcr.io/goodtune/ghp"
     tags:
       - "{{ .Tag }}"
-      - latest
+      # Only full releases move `latest`; an empty tag is dropped by GoReleaser.
+      - "{{ if not .Prerelease }}latest{{ end }}"
     platforms:
       - linux/amd64
       - linux/arm64
