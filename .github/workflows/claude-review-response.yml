@@ -20,8 +20,17 @@ concurrency:
 
 jobs:
   respond:
-    # Don't respond to our own reviews (only relevant for pull_request_review trigger)
-    if: github.event_name == 'workflow_dispatch' || github.event.review.user.login != 'claude[bot]'
+    # Run by hand on any PR, or for a person's "changes requested" or
+    # "commented" review on a PR that a person opened. Approvals, bot
+    # reviewers and bot-opened PRs are skipped before a runner starts.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request_review' &&
+        (github.event.review.state == 'changes_requested' || github.event.review.state == 'commented') &&
+        github.event.review.user.type != 'Bot' &&
+        github.event.pull_request.user.type != 'Bot'
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -58,7 +67,6 @@ jobs:
           github_token: ${{ steps.app-token.outputs.token }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: '--dangerously-skip-permissions'
-          allowed_bots: '*'
           prompt: |
             Use the /responding-to-pr-reviews skill to address review feedback.
 
