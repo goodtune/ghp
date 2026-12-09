@@ -26,6 +26,7 @@ func newWebhookTestAPI(t *testing.T) (*API, *webhook.Handler, []byte) {
 	t.Helper()
 	a := newTestAPIWithStore(t)
 	a.encryptor = crypto.NewPassthroughEncryptor()
+	a.authHandler = auth.NewHandler(&config.Config{Server: config.ServerConfig{BaseURL: "https://ghp.example.com"}}, a.store, nil, a.logger)
 
 	cfg := config.Defaults().Webhooks
 	cfg.Enabled = true
