@@ -333,6 +333,14 @@ func (a *API) handleWebhookStream(w http.ResponseWriter, r *http.Request) {
 	if clientAck {
 		opts.AckWait = a.webhooks.ackWait
 	}
+	// A durable stream creates or moves a JetStream consumer and, with
+	// ack=client, may evict another client's session on that durable, yet
+	// it is a GET, which CSRFMiddleware leaves alone. Refuse cross-origin
+	// cookie requests here, before anything is touched. Ephemeral streams
+	// store nothing and a cross-origin page cannot read them.
+	if opts.Durable != "" && !a.authHandler.EnforceStateChangingGET(w, r) {
+		return
+	}
 	rc := http.NewResponseController(w)
 
 	// The stream must end when the client goes away or when the server is

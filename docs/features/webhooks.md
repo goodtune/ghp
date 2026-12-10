@@ -189,6 +189,17 @@ when the consumer is first created: afterwards the consumer's own
 acknowledged position is authoritative, which is what makes a restarted
 subscriber resume correctly.
 
+A `durable` request creates or moves a stored consumer (and, with
+`ack=client`, can end another client's session on it), so it is checked for
+cross-site request forgery although it is a GET. It must either carry an
+`Authorization: Bearer ghpr_…` token, as `ghp webhooks tail` and the relay
+do, or come from a browser page on ghp itself: a request authenticated only
+by the `ghp_session` cookie needs `Sec-Fetch-Site: same-origin` or `none`.
+Otherwise it gets `403 {"message":"cross-origin request refused"}`, logged
+as `csrf_rejected` and counted in `ghp_csrf_rejected_total`, and nothing is
+created or ended. Streams without `durable` store nothing and are not
+checked.
+
 The envelope also carries `signature_256`, `signature_sha1`, `user_agent` and
 `original_content_type`: GitHub's original `X-Hub-Signature-256`,
 `X-Hub-Signature`, `User-Agent` and `Content-Type`. They are empty for

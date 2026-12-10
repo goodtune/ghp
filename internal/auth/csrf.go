@@ -196,3 +196,47 @@ func (h *Handler) CSRFMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// checkStateChangingGET decides whether a GET that changes stored state
+// may proceed. It returns "" when it may, or the refusal reason.
+//
+// CSRFMiddleware leaves safe methods alone, so a handler whose GET creates
+// or moves stored state calls EnforceStateChangingGET itself. The rules:
+//
+//  1. A request with an Authorization: Bearer header passes, even when it
+//     also replays the session cookie: a cross-origin page cannot add the
+//     header without a CORS preflight, which ghp never grants.
+//  2. A request ghp authenticated with the session cookie must carry
+//     Sec-Fetch-Site: same-origin or none. Any other value is refused as
+//     cross_origin, and a missing header as missing_header. Origin is not
+//     accepted in its place: browsers do not reliably send it on a
+//     same-origin GET.
+//  3. Anything else (no valid session) is left to RequireAuth/RequireAdmin.
+func (h *Handler) checkStateChangingGET(r *http.Request) string {
+	if hasBearerAuthorization(r) {
+		return ""
+	}
+	if _, m := h.authResultFromRequest(r); m != MethodCookie {
+		return ""
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return ""
+	case "":
+		return csrfReasonMissingHeader
+	default:
+		return csrfReasonCrossOrigin
+	}
+}
+
+// EnforceStateChangingGET applies the cross-origin rules to a safe-method
+// request that changes stored state (see checkStateChangingGET), writing
+// the same 403, log line and metric as CSRFMiddleware on refusal. It
+// reports whether the request may proceed.
+func (h *Handler) EnforceStateChangingGET(w http.ResponseWriter, r *http.Request) bool {
+	if reason := h.checkStateChangingGET(r); reason != "" {
+		h.rejectCSRF(w, r, reason)
+		return false
+	}
+	return true
+}

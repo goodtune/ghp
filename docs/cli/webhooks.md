@@ -34,6 +34,11 @@ line per delivery:
 | `--relay URL` | POST each delivery to `URL` exactly as GitHub sent it (see below). Requires `--durable`; cannot be combined with `--json` or `--payload` |
 | `--relay-timeout` | Timeout for each relay attempt (default `10s`, GitHub's own receiver timeout) |
 
+The CLI authenticates with its `ghpr_` token as a Bearer header, which a
+`--durable` stream requires: the server refuses a durable stream opened with
+only a browser session cookie from another site (see
+[Webhooks](../features/webhooks.md#admin-sse-stream)).
+
 The connection is retried on network errors, resuming after the last
 sequence seen. Examples:
 
