@@ -78,6 +78,9 @@ type Observation struct {
 	RequestedAt, RespondedAt time.Time
 	// GHStderrTruncated is set when gh's stderr exceeded the capture cap.
 	GHStderrTruncated bool
+	// StepBodies holds the redacted bodies of the steps before the last one
+	// of a multi-step scenario, so that a canary in any step is found.
+	StepBodies [][]byte
 }
 
 // Match returns nil if every set field of e holds, else one error per

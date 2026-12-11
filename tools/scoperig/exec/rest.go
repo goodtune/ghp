@@ -31,13 +31,18 @@ func runSteps(ctx context.Context, s *scenario.Scenario, tok tokens.Handle, env 
 		return nil, fmt.Errorf("scenario %s: no steps", s.ID)
 	}
 	var obs *expect.Observation
+	var earlier [][]byte
 	for i := range s.Steps {
 		r := &s.Steps[i]
+		if obs != nil {
+			earlier = append(earlier, obs.Body)
+		}
 		var err error
 		obs, err = do(ctx, r, tok, env)
 		if err != nil {
 			return nil, err
 		}
+		obs.StepBodies = earlier
 		if err := checkStep(s, r, obs, env); err != nil {
 			return obs, err
 		}

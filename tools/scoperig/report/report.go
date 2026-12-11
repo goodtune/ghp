@@ -20,14 +20,17 @@ const (
 type ScenarioResult struct {
 	ID, Claim, KnownIssue string
 	Status                Status
-	Detail                string // one line for the table
-	HTTPStatus            int    // last observed HTTP status; 0 for gh or none
-	GHPMessage            string
-	GHExit                *int
-	FirstDeniedExchange   string // "POST /api/graphql 403 <message>"
-	Error                 string
-	GapReason             string   // unmet requires
-	Residue               []string // cleanup failures (object URLs)
+	// Effect is what the request did (refused, filtered, exposed, written,
+	// allowed or unknown); "" for a scenario that did not run (GAP).
+	Effect              Effect
+	Detail              string // one line for the table
+	HTTPStatus          int    // last observed HTTP status; 0 for gh or none
+	GHPMessage          string
+	GHExit              *int
+	FirstDeniedExchange string // "POST /api/graphql 403 <message>"
+	Error               string
+	GapReason           string   // unmet requires
+	Residue             []string // cleanup failures (object URLs)
 }
 
 // ClaimResult is the roll-up of all scenarios for one claim.
