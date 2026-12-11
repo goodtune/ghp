@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	dto "github.com/prometheus/client_model/go"
 	"log/slog"
 	"math"
 	"runtime"
@@ -1154,5 +1155,21 @@ func TestDevModeGauges_Exported(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("%s not exported", name)
+	}
+}
+
+func TestPushRefDeniedTotalLabels(t *testing.T) {
+	c := PushRefDeniedTotal.WithLabelValues("git", "default_branch")
+	value := func() float64 {
+		var m dto.Metric
+		if err := c.Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetCounter().GetValue()
+	}
+	before := value()
+	c.Inc()
+	if got := value() - before; got != 1 {
+		t.Errorf("counter delta = %v, want 1", got)
 	}
 }
