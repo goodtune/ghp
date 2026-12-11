@@ -365,6 +365,10 @@ func (s *SQLiteStore) CreateProxyToken(ctx context.Context, token *ProxyToken) e
 	if err != nil {
 		return fmt.Errorf("marshaling repositories: %w", err)
 	}
+	pushRefsJSON, err := encodePushRefs(token.PushRefs)
+	if err != nil {
+		return err
+	}
 	tokenType := token.TokenType
 	if tokenType == "" {
 		tokenType = DefaultTokenType
@@ -374,28 +378,31 @@ func (s *SQLiteStore) CreateProxyToken(ctx context.Context, token *ProxyToken) e
 		expiresAtStr = token.ExpiresAt.Format(time.RFC3339Nano)
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO proxy_tokens (id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO proxy_tokens (id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, token.ID, token.TokenHash, token.TokenPrefix, tokenType, token.AppID, token.UserID, token.GitHubTokenID,
-		token.InstallationID, string(reposJSON), string(scopesJSON), token.SessionID,
+		token.InstallationID, string(reposJSON), string(scopesJSON), pushRefsJSON, token.SessionID,
 		expiresAtStr, now)
 	return err
 }
 
 func scanProxyToken(scan func(dest ...interface{}) error) (*ProxyToken, error) {
 	t := &ProxyToken{}
-	var scopesStr, reposStr string
+	var scopesStr, reposStr, pushRefsStr string
 	var revokedAt, expiresAt sql.NullString
 	var createdStr string
 	var appID, userID, githubTokenID sql.NullString
 	var installationID sql.NullInt64
-	err := scan(&t.ID, &t.TokenHash, &t.TokenPrefix, &t.TokenType, &appID, &userID, &githubTokenID, &installationID, &reposStr, &scopesStr,
+	err := scan(&t.ID, &t.TokenHash, &t.TokenPrefix, &t.TokenType, &appID, &userID, &githubTokenID, &installationID, &reposStr, &scopesStr, &pushRefsStr,
 		&t.SessionID, &expiresAt, &revokedAt, &createdStr)
 	if err != nil {
 		return nil, err
 	}
 	t.Scopes = json.RawMessage(scopesStr)
 	t.Repositories = json.RawMessage(reposStr)
+	if t.PushRefs, err = ParsePushRefs(pushRefsStr); err != nil {
+		return nil, err
+	}
 	if appID.Valid {
 		t.AppID = &appID.String
 	}
@@ -422,7 +429,7 @@ func scanProxyToken(scan func(dest ...interface{}) error) (*ProxyToken, error) {
 
 func (s *SQLiteStore) GetProxyTokenByHash(ctx context.Context, hash string) (*ProxyToken, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at
+		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at
 		FROM proxy_tokens WHERE token_hash = ?`, hash)
 	t, err := scanProxyToken(row.Scan)
 	if err == sql.ErrNoRows {
@@ -433,7 +440,7 @@ func (s *SQLiteStore) GetProxyTokenByHash(ctx context.Context, hash string) (*Pr
 
 func (s *SQLiteStore) GetProxyTokenByID(ctx context.Context, id string) (*ProxyToken, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at
+		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at
 		FROM proxy_tokens WHERE id = ?`, id)
 	t, err := scanProxyToken(row.Scan)
 	if err == sql.ErrNoRows {
@@ -444,7 +451,7 @@ func (s *SQLiteStore) GetProxyTokenByID(ctx context.Context, id string) (*ProxyT
 
 func (s *SQLiteStore) ListProxyTokens(ctx context.Context, userID string) ([]*ProxyToken, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at
+		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at
 		FROM proxy_tokens WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -455,7 +462,7 @@ func (s *SQLiteStore) ListProxyTokens(ctx context.Context, userID string) ([]*Pr
 
 func (s *SQLiteStore) ListAllProxyTokens(ctx context.Context) ([]*ProxyToken, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at
+		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at
 		FROM proxy_tokens ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -466,7 +473,7 @@ func (s *SQLiteStore) ListAllProxyTokens(ctx context.Context) ([]*ProxyToken, er
 
 func (s *SQLiteStore) ListActiveProxyTokens(ctx context.Context) ([]*ProxyToken, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at
+		SELECT id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at
 		FROM proxy_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC`,
 		time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
@@ -520,10 +527,14 @@ func (s *SQLiteStore) UpdateProxyTokenAppID(ctx context.Context, id string, appI
 	return nil
 }
 
-func (s *SQLiteStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage) error {
+func (s *SQLiteStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage, pushRefs PushRefs) error {
+	pushRefsJSON, err := encodePushRefs(pushRefs)
+	if err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE proxy_tokens SET repositories = ?, scopes = ? WHERE id = ?`,
-		string(repositories), string(scopes), id)
+		`UPDATE proxy_tokens SET repositories = ?, scopes = ?, push_refs = ? WHERE id = ?`,
+		string(repositories), string(scopes), pushRefsJSON, id)
 	if err != nil {
 		return err
 	}

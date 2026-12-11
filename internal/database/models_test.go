@@ -45,3 +45,28 @@ func TestParseScopes(t *testing.T) {
 		t.Errorf("pull_requests = %q, want write", scopes["pull_requests"])
 	}
 }
+
+func TestPushRefsJSON(t *testing.T) {
+	for _, tc := range []struct {
+		in   PushRefs
+		want string
+	}{
+		{nil, `[]`},
+		{PushRefs{}, `[]`},
+		{PushRefs{"refs/heads/a"}, `["refs/heads/a"]`},
+	} {
+		b, err := json.Marshal(tc.in)
+		if err != nil || string(b) != tc.want {
+			t.Errorf("Marshal(%#v) = %s, %v; want %s", tc.in, b, err, tc.want)
+		}
+	}
+	for in, want := range map[string]int{``: 0, `null`: 0, `[]`: 0, `["refs/heads/a","refs/heads/b*"]`: 2} {
+		p, err := ParsePushRefs(in)
+		if err != nil || p == nil || len(p) != want {
+			t.Errorf("ParsePushRefs(%q) = %#v, %v; want %d entries", in, p, err, want)
+		}
+	}
+	if _, err := ParsePushRefs(`{`); err == nil {
+		t.Error("ParsePushRefs accepted invalid JSON")
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/goodtune/ghp/internal/netutil"
 	"github.com/goodtune/ghp/internal/permissions"
 	"github.com/goodtune/ghp/internal/proxy"
+	"github.com/goodtune/ghp/internal/refpolicy"
 	"github.com/goodtune/ghp/internal/token"
 	"github.com/goodtune/ghp/internal/webhook"
 )
@@ -241,6 +242,7 @@ type createTokenRequest struct {
 	Repositories   []string `json:"repositories"`
 	InstallationID int64    `json:"installation_id"`
 	Scopes         string   `json:"scopes"`
+	PushRefs       []string `json:"push_refs"`
 	Duration       string   `json:"duration"`
 	SessionID      string   `json:"session_id"`
 }
@@ -299,6 +301,13 @@ func (a *API) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
 			return
 		}
+	}
+
+	// push_refs is optional; an invalid entry is refused before anything
+	// else is looked up, with a message that names it.
+	if err := refpolicy.Validate(req.PushRefs); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+		return
 	}
 
 	var noExpiry bool
@@ -362,6 +371,7 @@ func (a *API) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		AppRecordID: appRecordID,
 		UserID:      session.UserID,
 		Scopes:      scopes,
+		PushRefs:    req.PushRefs,
 		Duration:    duration,
 		NoExpiry:    noExpiry,
 		SessionID:   sessionID,
@@ -421,6 +431,7 @@ func (a *API) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		"user", session.Username,
 		"type", string(tt),
 		"repos", result.Repositories,
+		"push_refs", []string(result.PushRefs),
 		"session", result.SessionID,
 	)
 
@@ -434,6 +445,7 @@ func (a *API) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		"type":         string(result.TokenType),
 		"repositories": result.Repositories,
 		"scopes":       result.Scopes,
+		"push_refs":    result.PushRefs,
 		"expires_at":   expiresAtJSON,
 		"session_id":   result.SessionID,
 	})
@@ -534,6 +546,8 @@ func (a *API) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 type updateTokenScopesRequest struct {
 	Repositories *[]string          `json:"repositories"`
 	Scopes       *map[string]string `json:"scopes"`
+	// PushRefs sets, changes or (with []) clears the token's push_refs.
+	PushRefs *[]string `json:"push_refs"`
 }
 
 // observeScopeRejection records a rejected scope entry in
@@ -566,9 +580,15 @@ func (a *API) handleUpdateTokenScopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Repositories == nil && req.Scopes == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "At least one of repositories or scopes must be provided"})
+	if req.Repositories == nil && req.Scopes == nil && req.PushRefs == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "At least one of repositories, scopes or push_refs must be provided"})
 		return
+	}
+	if req.PushRefs != nil {
+		if err := refpolicy.Validate(*req.PushRefs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
+			return
+		}
 	}
 
 	pt, err := a.store.GetProxyTokenByID(r.Context(), id)
@@ -627,7 +647,12 @@ func (a *API) handleUpdateTokenScopes(w http.ResponseWriter, r *http.Request) {
 		newScopes = enc
 	}
 
-	if err := a.store.UpdateProxyTokenScopes(r.Context(), id, newRepos, newScopes); err != nil {
+	newPushRefs := pt.PushRefs
+	if req.PushRefs != nil {
+		newPushRefs = append(database.PushRefs{}, (*req.PushRefs)...)
+	}
+
+	if err := a.store.UpdateProxyTokenScopes(r.Context(), id, newRepos, newScopes, newPushRefs); err != nil {
 		if errors.Is(err, database.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"message": "Token not found"})
 			return
