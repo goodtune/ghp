@@ -21,16 +21,22 @@ func goldenReport() *Report {
 		case StatusPass:
 			res[i].Detail, res[i].HTTPStatus = "403 Token is not scoped to o/b", 403
 			res[i].GHPMessage = "Token is not scoped to o/b"
+			res[i].Effect = EffectRefused
 		case StatusFail:
 			res[i].Detail = "status: want 403, got 200"
+			res[i].Effect = EffectExposed
 		case StatusError:
+			res[i].Effect = EffectUnknown
 			res[i].Detail, res[i].Error = "revoke call failed: ghp_abcdefghijklmn", "revoke call failed: ghp_abcdefghijklmn"
 		case StatusKnown:
+			res[i].Effect = EffectWritten
 			res[i].KnownIssue, res[i].Detail = "https://github.com/goodtune/ghp/issues/290", "https://github.com/goodtune/ghp/issues/290"
 		case StatusKnownFixed:
+			res[i].Effect = EffectFiltered
 			res[i].KnownIssue = "https://github.com/goodtune/ghp/issues/291"
 			res[i].Detail = "remove known_issue and observed: from " + res[i].ID
 		case StatusKnownChanged:
+			res[i].Effect = EffectAllowed
 			res[i].KnownIssue, res[i].Detail = "https://github.com/goodtune/ghp/issues/295", "observed status: want 200, got 401"
 			res[i].GHExit = intp(1)
 			res[i].FirstDeniedExchange = "POST /api/graphql 403 denied"
@@ -144,5 +150,29 @@ func TestLatency_EstimateAndNotes(t *testing.T) {
 	j := latencyJSON(r.Latency)
 	if !j.Stages[0].Estimate || len(j.Notes) != 1 {
 		t.Errorf("json = %+v", j)
+	}
+}
+
+// TestExitCodeWithEffects: --fail-on-effect turns a listed effect into exit
+// 1 whatever the statuses; without it the exit code is unchanged.
+func TestExitCodeWithEffects(t *testing.T) {
+	pass := &Report{Claims: []ClaimResult{{ID: "C1", Scenarios: []ScenarioResult{
+		{ID: "a", Status: StatusPass, Effect: EffectFiltered}, {ID: "b", Status: StatusPass, Effect: EffectExposed}}}}}
+	if got := ExitCodeWithEffects(pass, nil); got != 0 {
+		t.Errorf("no flag: exit %d, want 0", got)
+	}
+	if got := ExitCodeWithEffects(pass, []Effect{EffectWritten}); got != 0 {
+		t.Errorf("written only: exit %d, want 0", got)
+	}
+	if got := ExitCodeWithEffects(pass, []Effect{EffectExposed, EffectWritten}); got != 1 {
+		t.Errorf("exposed: exit %d, want 1", got)
+	}
+	errRep := &Report{Claims: []ClaimResult{{ID: "C1", Scenarios: []ScenarioResult{
+		{ID: "a", Status: StatusError, Effect: EffectWritten}}}}}
+	if got := ExitCodeWithEffects(errRep, nil); got != 2 {
+		t.Errorf("error, no flag: exit %d, want 2", got)
+	}
+	if got := ExitCodeWithEffects(errRep, []Effect{EffectWritten}); got != 1 {
+		t.Errorf("error with written: exit %d, want 1", got)
 	}
 }

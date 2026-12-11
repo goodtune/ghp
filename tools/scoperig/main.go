@@ -92,6 +92,7 @@ type cliFlags struct {
 	config, out, only             string
 	skipKnown, keepGoing, verbose bool
 	createFixtures                bool
+	failOnEffect                  string
 }
 
 func newRootCmd(stdout, stderr io.Writer, getenv func(string) string, deps runDeps) *cobra.Command {
@@ -147,6 +148,10 @@ func newRootCmd(stdout, stderr io.Writer, getenv func(string) string, deps runDe
 			if err := requireOwners(c); err != nil {
 				return err
 			}
+			failOn, err := report.ParseEffects(f.failOnEffect)
+			if err != nil {
+				return &exitError{code: 3, err: fmt.Errorf("--fail-on-effect: %w", err)}
+			}
 			rep, err := runRig(cmd.Context(), c, withOut(deps))
 			if err != nil {
 				return err
@@ -162,7 +167,10 @@ func newRootCmd(stdout, stderr io.Writer, getenv func(string) string, deps runDe
 					return &exitError{code: 2, err: err}
 				}
 			}
-			if code := report.ExitCode(rep); code != 0 {
+			if ids := report.EffectsFound(rep, failOn); len(ids) > 0 {
+				_, _ = fmt.Fprintf(stderr, "scoperig: --fail-on-effect: %d scenario(s): %s\n", len(ids), strings.Join(ids, " "))
+			}
+			if code := report.ExitCodeWithEffects(rep, failOn); code != 0 {
 				return &exitError{code: code, err: nil}
 			}
 			return nil
@@ -172,6 +180,7 @@ func newRootCmd(stdout, stderr io.Writer, getenv func(string) string, deps runDe
 	run.Flags().StringVar(&f.out, "out", "", "write the JSON report to FILE (for example /tmp/ghp-rig/reports/run.json)")
 	run.Flags().StringVar(&f.only, "only", "", "run only scenario IDs matching GLOB (still sweeps and cleans up)")
 	run.Flags().BoolVar(&f.keepGoing, "keep-going", true, "continue after a FAIL or ERROR")
+	run.Flags().StringVar(&f.failOnEffect, "fail-on-effect", "", "exit 1 if any scenario has one of these effects, whatever its status (for example exposed,written)")
 
 	sweep := &cobra.Command{
 		Use:   "sweep",

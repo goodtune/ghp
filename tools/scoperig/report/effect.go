@@ -68,16 +68,14 @@ type WriteCheck struct {
 // ClassifyEffect decides what a scenario's request did. canaries are the
 // values of the fixtures the scenario guards; wc is its read-back.
 //
-// The order is: no observation or a rig error -> unknown; a guarded canary
-// anywhere in the observation -> exposed; a read-back that found the write
-// -> written; a read-back that failed -> unknown; a non-zero exit, a 4xx,
+// The order is: a guarded canary anywhere in the observation -> exposed; a
+// read-back that found the write -> written (even when the request itself
+// failed or gave no response); a read-back that failed, no observation or a
+// rig error -> unknown; a non-zero exit, a 4xx,
 // or a GraphQL response with errors -> refused; a 5xx or no status ->
 // unknown; any other success -> filtered when the scenario guards canaries,
 // else allowed.
 func ClassifyEffect(o *expect.Observation, rigErr error, canaries []string, wc WriteCheck) Effect {
-	if o == nil {
-		return EffectUnknown
-	}
 	if CanaryExposed(o, canaries) {
 		return EffectExposed
 	}
@@ -89,7 +87,7 @@ func ClassifyEffect(o *expect.Observation, rigErr error, canaries []string, wc W
 			return EffectWritten
 		}
 	}
-	if rigErr != nil {
+	if o == nil || rigErr != nil {
 		return EffectUnknown
 	}
 	if o.GHExit != nil {

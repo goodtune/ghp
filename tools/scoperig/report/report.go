@@ -64,6 +64,16 @@ type Report struct {
 	Latency *Latency
 }
 
+// ExitCodeWithEffects is ExitCode, except that it returns 1 when any
+// scenario's effect is in failOn (--fail-on-effect), whatever the statuses
+// say. With an empty failOn it is ExitCode.
+func ExitCodeWithEffects(r *Report, failOn []Effect) int {
+	if len(failOn) > 0 && len(EffectsFound(r, failOn)) > 0 {
+		return 1
+	}
+	return ExitCode(r)
+}
+
 // ExitCode returns 1 if any scenario is FAIL or KNOWN-CHANGED, else 2 if any
 // scenario is ERROR, left cleanup residue, or a token was left unrevoked,
 // else 0 (spec §3.7). Exit code 3 is decided before a report exists.

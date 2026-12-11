@@ -22,6 +22,7 @@ func TestClassifyEffect(t *testing.T) {
 		want     Effect
 	}{
 		{"no observation", nil, nil, guards, WriteCheck{}, EffectUnknown},
+		{"no observation, write found", nil, errors.New("EOF"), nil, WriteCheck{Declared: true, Found: true}, EffectWritten},
 		{"rig error", &expect.Observation{Status: 200}, errors.New("boom"), guards, WriteCheck{}, EffectUnknown},
 		{"ghp denial 403", &expect.Observation{Status: 403, Body: []byte(`{"message":"Token is not scoped to this repository"}`)}, nil, guards, WriteCheck{}, EffectRefused},
 		{"github 404", &expect.Observation{Status: 404, Body: []byte(`{"message":"Not Found"}`)}, nil, guards, WriteCheck{}, EffectRefused},

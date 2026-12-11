@@ -20,7 +20,15 @@
     ],
     "untestable": [
       "C-NEV"
-    ]
+    ],
+    "effects": {
+      "exposed": 1,
+      "written": 3,
+      "refused": 4,
+      "filtered": 1,
+      "allowed": 1,
+      "unknown": 1
+    }
   },
   "coverage_gaps": [
     "C-NONE"
@@ -33,6 +41,7 @@
         {
           "id": "C-CHG.a",
           "status": "KNOWN-CHANGED",
+          "effect": "allowed",
           "known_issue": "https://github.com/goodtune/ghp/issues/295",
           "detail": "observed status: want 200, got 401",
           "observation": {
@@ -54,6 +63,7 @@
         {
           "id": "C-ERR.a",
           "status": "ERROR",
+          "effect": "unknown",
           "known_issue": "",
           "detail": "revoke call failed: ghp_[REDACTED]",
           "observation": {
@@ -75,6 +85,7 @@
         {
           "id": "C-FAIL.a",
           "status": "FAIL",
+          "effect": "exposed",
           "known_issue": "",
           "detail": "status: want 403, got 200",
           "observation": {
@@ -90,6 +101,7 @@
         {
           "id": "C-FAIL.b",
           "status": "KNOWN",
+          "effect": "written",
           "known_issue": "https://github.com/goodtune/ghp/issues/290",
           "detail": "https://github.com/goodtune/ghp/issues/290",
           "observation": {
@@ -111,6 +123,7 @@
         {
           "id": "C-FIXED.a",
           "status": "KNOWN-FIXED",
+          "effect": "filtered",
           "known_issue": "https://github.com/goodtune/ghp/issues/291",
           "detail": "remove known_issue and observed: from C-FIXED.a",
           "observation": {
@@ -132,6 +145,7 @@
         {
           "id": "C-GAPREQ.a",
           "status": "GAP",
+          "effect": "",
           "known_issue": "",
           "detail": "requires repo_create",
           "observation": {
@@ -153,6 +167,7 @@
         {
           "id": "C-KNOWN.a",
           "status": "KNOWN",
+          "effect": "written",
           "known_issue": "https://github.com/goodtune/ghp/issues/290",
           "detail": "https://github.com/goodtune/ghp/issues/290",
           "observation": {
@@ -168,6 +183,7 @@
         {
           "id": "C-KNOWN.b",
           "status": "PASS",
+          "effect": "refused",
           "known_issue": "",
           "detail": "403 Token is not scoped to o/b",
           "observation": {
@@ -194,6 +210,7 @@
         {
           "id": "C-MIXED.a",
           "status": "PASS",
+          "effect": "refused",
           "known_issue": "",
           "detail": "403 Token is not scoped to o/b",
           "observation": {
@@ -209,6 +226,7 @@
         {
           "id": "C-MIXED.b",
           "status": "GAP",
+          "effect": "",
           "known_issue": "",
           "detail": "requires github_vhost",
           "observation": {
@@ -240,6 +258,7 @@
         {
           "id": "C-PASS.a",
           "status": "PASS",
+          "effect": "refused",
           "known_issue": "",
           "detail": "403 Token is not scoped to o/b",
           "observation": {
@@ -255,6 +274,7 @@
         {
           "id": "C-PASS.b",
           "status": "PASS",
+          "effect": "refused",
           "known_issue": "",
           "detail": "403 Token is not scoped to o/b",
           "observation": {
@@ -276,6 +296,7 @@
         {
           "id": "GAP-A1.a",
           "status": "KNOWN",
+          "effect": "written",
           "known_issue": "https://github.com/goodtune/ghp/issues/290",
           "detail": "https://github.com/goodtune/ghp/issues/290",
           "observation": {
