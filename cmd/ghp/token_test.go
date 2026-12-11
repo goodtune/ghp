@@ -110,3 +110,45 @@ func TestResolveInstallationByLogin_ASCIIFold(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatPushRefs(t *testing.T) {
+	if got := formatPushRefs([]interface{}{"refs/heads/a", "refs/heads/b/*"}); got != "refs/heads/a,refs/heads/b/*" {
+		t.Errorf("formatPushRefs = %q", got)
+	}
+	for _, v := range []interface{}{nil, []interface{}{}, "x"} {
+		if got := formatPushRefs(v); got != "-" {
+			t.Errorf("formatPushRefs(%#v) = %q, want -", v, got)
+		}
+	}
+}
+
+func TestPushRefsEqual(t *testing.T) {
+	want := []string{"refs/heads/a", "refs/heads/b/*"}
+	if !pushRefsEqual([]interface{}{"refs/heads/a", "refs/heads/b/*"}, want) {
+		t.Error("identical echo not equal")
+	}
+	for _, echo := range []interface{}{nil, []interface{}{}, []interface{}{"refs/heads/a"}, []interface{}{"refs/heads/b/*", "refs/heads/a"}} {
+		if pushRefsEqual(echo, want) {
+			t.Errorf("echo %#v counted as equal", echo)
+		}
+	}
+}
+
+func TestPrintTokenDetailsShowsPushRefs(t *testing.T) {
+	var b strings.Builder
+	printTokenDetails(&b, map[string]interface{}{
+		"id": "abc", "token_type": "agent", "push_refs": []interface{}{"refs/heads/agent/1"},
+		"scopes": map[string]interface{}{"contents": "write"},
+	})
+	out := b.String()
+	for _, want := range []string{"Push refs:    refs/heads/agent/1", "Scopes:       contents:write", "Expires:      never"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	b.Reset()
+	printTokenDetails(&b, map[string]interface{}{"id": "abc", "push_refs": []interface{}{}})
+	if !strings.Contains(b.String(), "Push refs:    -") {
+		t.Errorf("empty push_refs not shown as -:\n%s", b.String())
+	}
+}

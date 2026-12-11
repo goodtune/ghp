@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/goodtune/ghp/internal/asciiutil"
+	"github.com/goodtune/ghp/internal/refpolicy"
 	"github.com/goodtune/ghp/internal/token"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +47,11 @@ func newTokenCmd() *cobra.Command {
 			scope, _ := cmd.Flags().GetString("scope")
 			duration, _ := cmd.Flags().GetString("duration")
 			sessionID, _ := cmd.Flags().GetString("session")
+			pushRefs, _ := cmd.Flags().GetStringArray("push-ref")
 
+			if err := refpolicy.Validate(pushRefs); err != nil {
+				return fmt.Errorf("--push-ref: %w", err)
+			}
 			if err := validateScopeFlag(scope); err != nil {
 				return err
 			}
@@ -90,6 +97,9 @@ func newTokenCmd() *cobra.Command {
 				"type":     tokenType,
 				"scopes":   scope,
 				"duration": duration,
+			}
+			if len(pushRefs) > 0 {
+				body["push_refs"] = pushRefs
 			}
 			if appID != "" {
 				if tokenType != "agent" {
@@ -160,6 +170,15 @@ func newTokenCmd() *cobra.Command {
 				fmt.Fprintf(out, "Scopes:       %s\n", joinStrings(parts, ", "))
 			}
 
+			if len(pushRefs) > 0 && !pushRefsEqual(result["push_refs"], pushRefs) {
+				// The server did not apply the restriction (an older server
+				// ignores the field): the token it issued can push any ref.
+				return fmt.Errorf("the server did not apply --push-ref (it returned push_refs %s); revoke token %s with \"ghp token revoke %s\" and upgrade the server",
+					formatPushRefs(result["push_refs"]), result["id"], result["id"])
+			}
+			if len(pushRefs) > 0 {
+				fmt.Fprintf(out, "Push refs:    %s\n", formatPushRefs(result["push_refs"]))
+			}
 			fmt.Fprintf(out, "Expires:      %s\n", result["expires_at"])
 			if sid, ok := result["session_id"].(string); ok && sid != "" {
 				fmt.Fprintf(out, "Session:      %s\n", sid)
@@ -181,6 +200,7 @@ func newTokenCmd() *cobra.Command {
 	createCmd.Flags().String("scope", "", "scopes (e.g., contents:read,pull_requests:write) — omit to allow any permission; omitting both repos and scope creates an open-scoped token")
 	createCmd.Flags().String("duration", "24h", `token duration (e.g., "1h", "72h", "never" for no expiry)`)
 	createCmd.Flags().String("session", "", "session identifier")
+	createCmd.Flags().StringArray("push-ref", nil, `branch ref the token may write, exact ("refs/heads/agent/1") or a prefix ending in "*" ("refs/heads/agent/*"); repeatable; the default branch is always refused`)
 
 	// token list
 	listCmd := &cobra.Command{
@@ -216,7 +236,7 @@ func newTokenCmd() *cobra.Command {
 			}
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "ID\tTYPE\tREPOS\tSCOPES\tSESSION\tEXPIRES")
+			fmt.Fprintln(w, "ID\tTYPE\tREPOS\tSCOPES\tPUSH REFS\tSESSION\tEXPIRES")
 			for _, t := range tokens {
 				id := fmt.Sprint(t["id"])
 				tokenType := fmt.Sprint(t["token_type"])
@@ -255,8 +275,8 @@ func newTokenCmd() *cobra.Command {
 					}
 				}
 
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-					id, tokenType, reposStr, scopeStr, session, expiresStr)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					id, tokenType, reposStr, scopeStr, formatPushRefs(t["push_refs"]), session, expiresStr)
 			}
 			w.Flush()
 			return nil
@@ -303,7 +323,42 @@ func newTokenCmd() *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(createCmd, listCmd, revokeCmd)
+	// token show
+	showCmd := &cobra.Command{
+		Use:   "show <token-id>",
+		Short: "Show one token",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadCLIConfigAuthed(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if cfg.ServerURL == "" || cfg.UserToken == "" {
+				return fmt.Errorf("not configured/authenticated")
+			}
+			req, err := http.NewRequest("GET", cfg.ServerURL+"/api/tokens/"+url.PathEscape(args[0]), nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+cfg.UserToken)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return fmt.Errorf("connecting to server: %w", err)
+			}
+			defer resp.Body.Close()
+			var t map[string]interface{}
+			if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
+				return fmt.Errorf("decoding response: %w", err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("failed to show token: %v", t["message"])
+			}
+			printTokenDetails(cmd.OutOrStdout(), t)
+			return nil
+		},
+	}
+
+	cmd.AddCommand(createCmd, listCmd, showCmd, revokeCmd)
 	return cmd
 }
 
@@ -458,4 +513,76 @@ func validateScopeFlag(scope string) error {
 		return fmt.Errorf("--scope: %w", err)
 	}
 	return nil
+}
+
+// formatPushRefs renders a push_refs value from an API response: the refs
+// joined with commas, or "-" when there are none.
+func formatPushRefs(v interface{}) string {
+	list, ok := v.([]interface{})
+	if !ok || len(list) == 0 {
+		return "-"
+	}
+	parts := make([]string, len(list))
+	for i, r := range list {
+		parts[i] = fmt.Sprint(r)
+	}
+	return strings.Join(parts, ",")
+}
+
+// pushRefsEqual reports whether the push_refs a server echoed are exactly the
+// refs that were asked for. A missing echo (an older server) never matches.
+func pushRefsEqual(echo interface{}, want []string) bool {
+	list, ok := echo.([]interface{})
+	if !ok || len(list) != len(want) {
+		return false
+	}
+	for i, r := range list {
+		if s, ok := r.(string); !ok || s != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// printTokenDetails prints one token as returned by GET /api/tokens/{id}.
+func printTokenDetails(out io.Writer, t map[string]interface{}) {
+	field := func(name string) string {
+		if v, ok := t[name]; ok && v != nil && fmt.Sprint(v) != "" {
+			return fmt.Sprint(v)
+		}
+		return "-"
+	}
+	repos := "(any)"
+	if list, ok := t["repositories"].([]interface{}); ok && len(list) > 0 {
+		parts := make([]string, len(list))
+		for i, r := range list {
+			parts[i] = fmt.Sprint(r)
+		}
+		repos = strings.Join(parts, ", ")
+	}
+	scopes := "(any)"
+	if m, ok := t["scopes"].(map[string]interface{}); ok && len(m) > 0 {
+		parts := make([]string, 0, len(m))
+		for k, v := range m {
+			parts = append(parts, fmt.Sprintf("%s:%s", k, v))
+		}
+		sort.Strings(parts)
+		scopes = strings.Join(parts, ", ")
+	}
+	expires := "never"
+	if e, ok := t["expires_at"].(string); ok && e != "" {
+		expires = e
+	}
+	fmt.Fprintf(out, "ID:           %s\n", field("id"))
+	fmt.Fprintf(out, "Prefix:       %s\n", field("token_prefix"))
+	fmt.Fprintf(out, "Type:         %s\n", field("token_type"))
+	fmt.Fprintf(out, "Repositories: %s\n", repos)
+	fmt.Fprintf(out, "Scopes:       %s\n", scopes)
+	fmt.Fprintf(out, "Push refs:    %s\n", formatPushRefs(t["push_refs"]))
+	fmt.Fprintf(out, "Session:      %s\n", field("session_id"))
+	fmt.Fprintf(out, "Created:      %s\n", field("created_at"))
+	fmt.Fprintf(out, "Expires:      %s\n", expires)
+	if r, ok := t["revoked_at"].(string); ok && r != "" {
+		fmt.Fprintf(out, "Revoked:      %s\n", r)
+	}
 }
