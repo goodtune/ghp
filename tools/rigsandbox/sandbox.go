@@ -492,6 +492,21 @@ func waitFor(ctx context.Context, pid int, check func() bool) bool {
 	return false
 }
 
+// passEnv are the operator's variables a sandbox process keeps: the trust
+// store and the outbound proxy, which it needs to reach GitHub. Nothing
+// else is inherited, and no GHP_* variable.
+var passEnv = []string{"PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"}
+
+func processEnv(workdir string) []string {
+	env := []string{"HOME=" + filepath.Join(workdir, "home"), "TMPDIR=" + filepath.Join(workdir, "tmp")}
+	for _, k := range passEnv {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 func cmdUp(args []string, stdout, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -600,7 +615,8 @@ func cmdUp(args []string, stdout, stderr io.Writer) (err error) {
 	}
 	// ghp gets a clean environment: no GHP_* variable of the operator's
 	// can point it at another database, turn on dev mode or add exports.
-	ghpEnv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(workdir, "home"), "TMPDIR=" + filepath.Join(workdir, "tmp")}
+	// Only the trust store and proxy settings pass (passEnv).
+	ghpEnv := processEnv(workdir)
 	ghpLog, err := os.OpenFile(filepath.Join(workdir, "ghp.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -645,7 +661,7 @@ func cmdUp(args []string, stdout, stderr io.Writer) (err error) {
 	defer func() { _ = shimLog.Close() }()
 	shimCmd := exec.Command(self, "shim", "--workdir", workdir)
 	shimCmd.Dir, shimCmd.Stdout, shimCmd.Stderr = workdir, shimLog, shimLog
-	shimCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(workdir, "home")}
+	shimCmd.Env = processEnv(workdir)
 	if err := detach(shimCmd); err != nil {
 		return fmt.Errorf("start shim: %w", err)
 	}
