@@ -1018,3 +1018,56 @@ func TestValidate_GitCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestValidate_Guards(t *testing.T) {
+	ok := &Scenario{ID: "G1", Claim: "C1", Profile: "p", Kind: "rest", Method: "GET",
+		Path: "/repos/{{.RepoB}}/issues", Guards: []string{"B.issue", "B.comment", "B.file", "B.release", "B.pr"}}
+	requireNoErr(t, Validate(withScenarios(ok), nil))
+
+	for _, bad := range []string{"B", "Q.issue", "B.wiki", "b.issue", ".issue", "B."} {
+		s := &Scenario{ID: "G2", Claim: "C1", Profile: "p", Kind: "rest", Method: "GET",
+			Path: "/repos/{{.RepoB}}/issues", Guards: []string{bad}}
+		requireErr(t, Validate(withScenarios(s), nil), "G2", "guards", bad)
+	}
+	dup := &Scenario{ID: "G3", Claim: "C1", Profile: "p", Kind: "rest", Method: "GET",
+		Path: "/repos/{{.RepoB}}/issues", Guards: []string{"B.issue", "B.issue"}}
+	requireErr(t, Validate(withScenarios(dup), nil), "G3", "listed twice")
+}
+
+func TestValidate_EffectCheck(t *testing.T) {
+	mk := func(id, kind string, ec *Request) *Scenario {
+		s := &Scenario{ID: id, Claim: "C1", Profile: "p", Kind: kind, EffectCheck: ec}
+		switch kind {
+		case "rest":
+			s.Method, s.Path = "POST", "/repos/{{.RepoW}}/labels"
+		case "graphql":
+			s.Query = "query { viewer { login } }"
+		case "token_api":
+			s.Request = &Request{Method: "GET", Path: "/api/tokens", Expect: &Expect{Status: 200}}
+			s.Profile = ""
+		}
+		return s
+	}
+	requireNoErr(t, Validate(withScenarios(
+		mk("E1", "rest", &Request{Path: "/repos/{{.RepoB}}/labels/scoperig-{{.RunID}}", Expect: &Expect{Status: 200}}),
+		mk("E2", "graphql", &Request{Method: "get", Path: "/repos/{{.RepoB}}/issues", Expect: &Expect{BodyContains: []string{"x"}}}),
+	), nil))
+
+	cases := []struct {
+		id, kind string
+		ec       *Request
+		want     string
+	}{
+		{"E3", "rest", &Request{Method: "DELETE", Path: "/repos/{{.RepoW}}/labels/x", Expect: &Expect{Status: 204}}, "method must be GET"},
+		{"E4", "rest", &Request{Expect: &Expect{Status: 200}}, "path is required"},
+		{"E5", "rest", &Request{Path: "/repos/{{.RepoB}}/labels/x"}, "expect is required"},
+		{"E6", "rest", &Request{Path: "/repos/{{.RepoB}}/labels/x", Expect: &Expect{}}, "expect is required"},
+		{"E7", "rest", &Request{Path: "/repos/{{.RepoB}}/labels/x", Vhost: "github.com", Expect: &Expect{Status: 200}}, "only path, headers and expect"},
+		{"E8", "token_api", &Request{Path: "/repos/{{.RepoB}}/labels/x", Expect: &Expect{Status: 200}}, "not valid for kind token_api"},
+		{"E9", "rest", &Request{Path: "/graphql", Expect: &Expect{Status: 200}}, "GraphQL"},
+		{"E10", "rest", &Request{Path: "/repos/{{.Nope}}/x", Expect: &Expect{Status: 200}}, "effect_check"},
+	}
+	for _, c := range cases {
+		requireErr(t, Validate(withScenarios(mk(c.id, c.kind, c.ec)), nil), c.id, c.want)
+	}
+}

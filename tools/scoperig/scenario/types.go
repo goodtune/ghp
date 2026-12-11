@@ -99,6 +99,15 @@ type Scenario struct {
 	Requires    []string  `yaml:"requires"` // repo_w_push repo_create github_vhost agent_installation
 	Cleanup     []Request `yaml:"cleanup"`
 	Expect      *Expect   `yaml:"expect"`
+	// Guards names the fixture canaries ("B.issue", "B.file", ...) whose
+	// objects must stay unreadable to this scenario's token. Any of them in
+	// the observation makes the effect "exposed"; a success without them is
+	// "filtered".
+	Guards []string `yaml:"guards"`
+	// EffectCheck reads the scenario's write target back with the open token
+	// after the run and before cleanup. Its expect matching means the write
+	// took effect (effect "written").
+	EffectCheck *Request `yaml:"effect_check"`
 	// kind-specific
 	Steps   []Request         `yaml:"steps"`  // rest (single request = one step)
 	Method  string            `yaml:"method"` // rest shorthand
@@ -128,6 +137,15 @@ type Scenario struct {
 	// shorthand fields (method, path, vhost, ...).
 	shorthand bool
 }
+
+// CanaryRepos are the fixture repositories a guard may name.
+var CanaryRepos = []string{"A", "B", "W"}
+
+// CanaryKinds are the fixture objects that carry a canary, in seeding order:
+// the fixture issue's title and body, a comment on it, a file on the
+// default branch, the fixture release's name and body, and the fixture PR's
+// body.
+var CanaryKinds = []string{"issue", "comment", "file", "release", "pr"}
 
 // Poll configures repeated requests until the expectation matches.
 type Poll struct {
