@@ -676,7 +676,15 @@ func (s *shim) appsAPI(w http.ResponseWriter, r *http.Request) {
 	case "/" + s.appRecordID:
 		writeJSON(w, http.StatusOK, rec)
 	case "/" + s.appRecordID + "/installations":
-		writeJSON(w, http.StatusOK, []any{map[string]any{"id": s.installationID, "account": map[string]any{"login": s.account}}})
+		// Field order as ghp writes it: the rig matches the JSON text.
+		type account struct {
+			Login string `json:"login"`
+		}
+		type installation struct {
+			ID      int64   `json:"id"`
+			Account account `json:"account"`
+		}
+		writeJSON(w, http.StatusOK, []installation{{ID: s.installationID, Account: account{Login: s.account}}})
 	default:
 		writeMsg(w, http.StatusNotFound, "app not found")
 	}
