@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/goodtune/ghp/tools/scoperig/exec"
 	"github.com/goodtune/ghp/tools/scoperig/expect"
+	"github.com/goodtune/ghp/tools/scoperig/fixtures"
 	"github.com/goodtune/ghp/tools/scoperig/report"
 	"github.com/goodtune/ghp/tools/scoperig/scenario"
 	"github.com/goodtune/ghp/tools/scoperig/tokens"
@@ -235,13 +237,21 @@ func (f *fakeGHP) serveAPI(w http.ResponseWriter, r *http.Request, p string) {
 			"permissions": map[string]bool{"push": push}})
 		return
 	case "issues":
-		writeJSONResp(w, 200, []map[string]any{{"number": 1, "title": "scoperig fixture issue"}})
+		c := fixtures.Canary(repo, "issue")
+		writeJSONResp(w, 200, []map[string]any{{"number": 1, "title": "scoperig fixture issue " + c, "body": c}})
+		return
+	case "issues/1/comments":
+		writeJSONResp(w, 200, []map[string]any{{"body": fixtures.Canary(repo, "comment")}})
+		return
+	case "contents/canary.txt":
+		writeJSONResp(w, 200, map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(fixtures.Canary(repo, "file")))})
 		return
 	case "pulls":
-		writeJSONResp(w, 200, []map[string]any{{"number": 2, "title": "scoperig fixture PR"}})
+		writeJSONResp(w, 200, []map[string]any{{"number": 2, "title": "scoperig fixture PR", "body": fixtures.Canary(repo, "pr")}})
 		return
 	case "releases/tags/scoperig-fixture-v0":
-		writeJSONResp(w, 200, map[string]any{"id": 3})
+		c := fixtures.Canary(repo, "release")
+		writeJSONResp(w, 200, map[string]any{"id": 3, "name": c, "body": c})
 		return
 	}
 	// Scenario endpoints.
