@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/goodtune/ghp/tools/scoperig/exec"
+	"github.com/goodtune/ghp/tools/scoperig/expect"
 	"github.com/goodtune/ghp/tools/scoperig/fixtures"
 	"github.com/goodtune/ghp/tools/scoperig/latency"
 	"github.com/goodtune/ghp/tools/scoperig/redact"
@@ -406,7 +407,7 @@ func runRig(ctx context.Context, c *Config, deps runDeps) (rep *report.Report, e
 	failAll := func(msg string) {
 		for _, s := range selected {
 			results = append(results, report.ScenarioResult{ID: s.ID, Claim: s.Claim, KnownIssue: s.KnownIssue,
-				Status: report.StatusError, Detail: msg, Error: msg})
+				Status: report.StatusError, Effect: report.EffectUnknown, Detail: msg, Error: msg})
 		}
 	}
 	openProf, ok := tree.Profiles["open"]
@@ -538,7 +539,7 @@ func escalateOnLeftover(err error, leftover []string) error {
 func errResult(s *scenario.Scenario, msg string) report.ScenarioResult {
 	msg = redact.String(msg)
 	return report.ScenarioResult{ID: s.ID, Claim: s.Claim, KnownIssue: s.KnownIssue,
-		Status: report.StatusError, Detail: msg, Error: msg}
+		Status: report.StatusError, Effect: report.EffectUnknown, Detail: msg, Error: msg}
 }
 
 func runScenario(ctx context.Context, s *scenario.Scenario, env *exec.RunEnv, deps runDeps,
@@ -591,6 +592,9 @@ func runScenario(ctx context.Context, s *scenario.Scenario, env *exec.RunEnv, de
 	}
 	if xerr != nil {
 		r := errResult(s, "expand expectations: "+xerr.Error())
+		// The request went out: still read back a write and look for a
+		// canary before cleanup, though the effect is otherwise unknown.
+		r.Effect = scenarioEffect(ctx, s, obs, xerr, env)
 		r.Residue = exec.RunCleanup(ctx, s, env)
 		return r
 	}
@@ -614,8 +618,50 @@ func runScenario(ctx context.Context, s *scenario.Scenario, env *exec.RunEnv, de
 	default:
 		r = report.NewResult(s, obs, rerr)
 	}
+	// The effect is judged on the same observation, after the run and
+	// before cleanup (which could remove the written object). A failed step
+	// still has a response to judge.
+	effErr := rerr
+	if errors.As(rerr, &sf) && obs != nil {
+		effErr = nil
+	}
+	r.Effect = scenarioEffect(ctx, s, obs, effErr, env)
 	r.Residue = exec.RunCleanup(ctx, s, env)
 	return r
+}
+
+// scenarioEffect reads back s's write target (when it declares an
+// effect_check) and classifies what the request did. A guard whose canary
+// is unknown (its fixture was not discovered) makes the effect unknown: its
+// absence would otherwise read as "filtered".
+func scenarioEffect(ctx context.Context, s *scenario.Scenario, obs *expect.Observation, rerr error, env *exec.RunEnv) report.Effect {
+	wc := report.WriteCheck{Declared: s.EffectCheck != nil}
+	if wc.Declared {
+		wc.Found, wc.Err = exec.EffectCheck(ctx, s, env)
+	}
+	canaries, ok := guardCanaries(s, env.Vars)
+	e := report.ClassifyEffect(obs, rerr, canaries, wc)
+	if !ok && e != report.EffectExposed && e != report.EffectWritten {
+		return report.EffectUnknown
+	}
+	return e
+}
+
+// guardCanaries returns the canary values of s's guards, and false if any
+// is not known.
+func guardCanaries(s *scenario.Scenario, v *scenario.Vars) ([]string, bool) {
+	out := make([]string, 0, len(s.Guards))
+	ok := true
+	for _, g := range s.Guards {
+		repo, kind, _ := strings.Cut(g, ".")
+		c := v.Fixture[repo].Canaries[kind]
+		if c == "" {
+			ok = false
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, ok
 }
 
 // fixtureKeys guesses which fixture repos s depends on from its templates.
@@ -629,8 +675,13 @@ func fixtureKeys(s *scenario.Scenario) []string {
 		return []string{"A", "B", "W"}
 	}
 	var keys []string
+	guarded := map[string]bool{}
+	for _, g := range s.Guards {
+		repo, _, _ := strings.Cut(g, ".")
+		guarded[repo] = true
+	}
 	for _, k := range []string{"A", "B", "W"} {
-		if bytes.Contains(raw, []byte(".Fixture."+k)) || bytes.Contains(raw, []byte(".Repo"+k)) || s.Repo == k {
+		if bytes.Contains(raw, []byte(".Fixture."+k)) || bytes.Contains(raw, []byte(".Repo"+k)) || s.Repo == k || guarded[k] {
 			keys = append(keys, k)
 		}
 	}

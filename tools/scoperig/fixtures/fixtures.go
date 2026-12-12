@@ -6,7 +6,9 @@ package fixtures
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,7 +34,33 @@ const (
 	PRTitle     = "scoperig fixture PR"
 	ReleaseTag  = "scoperig-fixture-v0"
 	FixtureFile = "fixture.txt"
+	// CanaryFile is the file on the default branch that holds the file canary.
+	CanaryFile = "canary.txt"
 )
+
+// Canary returns the canary string seeded in repo's object of the given kind
+// (see scenario.CanaryKinds). It is derived from the repository and kind, so
+// it is the same on every run and differs between objects and repositories:
+// "scoperig-canary-<kind>-<16 hex digits>".
+func Canary(repo, kind string) string {
+	sum := sha256.Sum256([]byte("scoperig canary\x00" + strings.ToLower(repo) + "\x00" + kind))
+	return "scoperig-canary-" + kind + "-" + hex.EncodeToString(sum[:8])
+}
+
+// Canaries returns every canary of repo, keyed by kind.
+func Canaries(repo string) map[string]string {
+	m := make(map[string]string, len(scenario.CanaryKinds))
+	for _, k := range scenario.CanaryKinds {
+		m[k] = Canary(repo, k)
+	}
+	return m
+}
+
+// isFixtureTitle reports whether title is the fixture's title, alone or
+// followed by its canary.
+func isFixtureTitle(title, want string) bool {
+	return title == want || strings.HasPrefix(title, want+" ")
+}
 
 // maxResponse bounds the size of a response body read by HTTPAPI.
 const maxResponse = 8 << 20
@@ -100,6 +128,8 @@ var allSeeds = []string{
 	"commit " + FixtureFile + " to " + Branch,
 	"open PR " + strconv.Quote(PRTitle),
 	"create release " + ReleaseTag,
+	"comment canary on issue",
+	"commit " + CanaryFile + " to the default branch",
 }
 
 func splitRepo(repo string) (owner, name string, err error) {
@@ -159,6 +189,7 @@ type repoInfo struct {
 type numbered struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
+	Body   string `json:"body"`
 }
 
 func repoPath(repo string) string {
@@ -166,45 +197,83 @@ func repoPath(repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 }
 
-func findIssue(ctx context.Context, api API, repo string) (int, error) {
+func findIssue(ctx context.Context, api API, repo string) (numbered, error) {
 	var list []numbered
 	p := repoPath(repo) + "/issues?labels=" + url.QueryEscape(Label) + "&state=open&per_page=100"
 	ok, err := getJSON(ctx, api, p, &list)
 	if err != nil || !ok {
-		return 0, err
+		return numbered{}, err
 	}
 	for _, i := range list {
-		if i.Title == IssueTitle {
-			return i.Number, nil
+		if isFixtureTitle(i.Title, IssueTitle) {
+			return i, nil
 		}
 	}
-	return 0, nil
+	return numbered{}, nil
 }
 
-func findPR(ctx context.Context, api API, repo, owner string) (int, error) {
+func findPR(ctx context.Context, api API, repo, owner string) (numbered, error) {
 	var list []numbered
 	p := repoPath(repo) + "/pulls?head=" + url.QueryEscape(owner+":"+Branch) + "&state=open"
 	ok, err := getJSON(ctx, api, p, &list)
 	if err != nil || !ok {
-		return 0, err
+		return numbered{}, err
 	}
 	for _, pr := range list {
 		if pr.Title == PRTitle {
-			return pr.Number, nil
+			return pr, nil
 		}
 	}
-	return 0, nil
+	return numbered{}, nil
 }
 
-func findRelease(ctx context.Context, api API, repo string) (int64, error) {
-	var rel struct {
-		ID int64 `json:"id"`
-	}
+type release struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Body string `json:"body"`
+}
+
+func findRelease(ctx context.Context, api API, repo string) (release, error) {
+	var rel release
 	ok, err := getJSON(ctx, api, repoPath(repo)+"/releases/tags/"+url.PathEscape(ReleaseTag), &rel)
 	if err != nil || !ok {
-		return 0, err
+		return release{}, err
 	}
-	return rel.ID, nil
+	return rel, nil
+}
+
+// hasCommentCanary reports whether a comment on the fixture issue holds c.
+func hasCommentCanary(ctx context.Context, api API, repo string, issue int, c string) (bool, error) {
+	var list []struct {
+		Body string `json:"body"`
+	}
+	p := repoPath(repo) + "/issues/" + strconv.Itoa(issue) + "/comments?per_page=100"
+	ok, err := getJSON(ctx, api, p, &list)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, cm := range list {
+		if strings.Contains(cm.Body, c) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasFileCanary reports whether CanaryFile on the default branch holds c.
+func hasFileCanary(ctx context.Context, api API, repo, c string) (bool, error) {
+	var f struct {
+		Content string `json:"content"`
+	}
+	ok, err := getJSON(ctx, api, repoPath(repo)+"/contents/"+CanaryFile, &f)
+	if err != nil || !ok {
+		return false, err
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	if err != nil {
+		return false, fmt.Errorf("GET %s/contents/%s: decode: %w", repoPath(repo), CanaryFile, err)
+	}
+	return strings.Contains(string(b), c), nil
 }
 
 // Discover reads the fixture values from repo. Any missing piece is an error
@@ -224,24 +293,53 @@ func Discover(ctx context.Context, api API, repo string) (scenario.RepoRef, scen
 	}
 	ref := scenario.RepoRef{Owner: owner, Name: name, ID: ri.ID}
 	v := scenario.FixtureVals{Branch: Branch, Label: Label, PRTitle: PRTitle, IssueTitle: IssueTitle, ReleaseTag: ReleaseTag}
-	if v.IssueNumber, err = findIssue(ctx, api, repo); err != nil {
+	cn := Canaries(repo)
+	issue, err := findIssue(ctx, api, repo)
+	if err != nil {
 		return ref, v, err
 	}
-	if v.IssueNumber == 0 {
+	if v.IssueNumber = issue.Number; v.IssueNumber == 0 {
 		return ref, v, missing("issue", repo)
 	}
-	if v.PRNumber, err = findPR(ctx, api, repo, owner); err != nil {
+	pr, err := findPR(ctx, api, repo, owner)
+	if err != nil {
 		return ref, v, err
 	}
-	if v.PRNumber == 0 {
+	if v.PRNumber = pr.Number; v.PRNumber == 0 {
 		return ref, v, missing("pr", repo)
 	}
-	if v.ReleaseID, err = findRelease(ctx, api, repo); err != nil {
+	rel, err := findRelease(ctx, api, repo)
+	if err != nil {
 		return ref, v, err
 	}
-	if v.ReleaseID == 0 {
+	if v.ReleaseID = rel.ID; v.ReleaseID == 0 {
 		return ref, v, missing("release", repo)
 	}
+	// Canaries: every object must hold its canary, or exposure could not
+	// be told from filtering.
+	comment, err := hasCommentCanary(ctx, api, repo, issue.Number, cn["comment"])
+	if err != nil {
+		return ref, v, err
+	}
+	file, err := hasFileCanary(ctx, api, repo, cn["file"])
+	if err != nil {
+		return ref, v, err
+	}
+	for _, c := range []struct {
+		kind string
+		ok   bool
+	}{
+		{"issue", strings.Contains(issue.Title, cn["issue"]) && strings.Contains(issue.Body, cn["issue"])},
+		{"comment", comment},
+		{"file", file},
+		{"release", strings.Contains(rel.Name, cn["release"]) && strings.Contains(rel.Body, cn["release"])},
+		{"pr", strings.Contains(pr.Body, cn["pr"])},
+	} {
+		if !c.ok {
+			return ref, v, missing(c.kind+" canary", repo)
+		}
+	}
+	v.Canaries = cn
 	return ref, v, nil
 }
 
@@ -333,15 +431,43 @@ func Ensure(ctx context.Context, api API, repo, login string, create, canCreate 
 		add(allSeeds[0])
 	}
 
-	// Issue.
-	if n, err := findIssue(ctx, api, repo); err != nil {
+	cn := Canaries(repo)
+	issueTitle := IssueTitle + " " + cn["issue"]
+	issueBody := "Fixture issue for the scope regression rig. Canary: " + cn["issue"]
+
+	// Issue, with its canary in the title and body.
+	issue, err := findIssue(ctx, api, repo)
+	if err != nil {
 		return plan, err
-	} else if n == 0 {
+	}
+	if issue.Number == 0 {
+		var created numbered
 		if err := send(ctx, api, http.MethodPost, rp+"/issues",
-			map[string]any{"title": IssueTitle, "labels": []string{Label}}, nil); err != nil {
+			map[string]any{"title": issueTitle, "body": issueBody, "labels": []string{Label}}, &created); err != nil {
 			return plan, err
 		}
+		issue = numbered{Number: created.Number, Title: issueTitle, Body: issueBody}
 		add(allSeeds[1])
+	} else if !strings.Contains(issue.Title, cn["issue"]) || !strings.Contains(issue.Body, cn["issue"]) {
+		if err := send(ctx, api, http.MethodPatch, rp+"/issues/"+strconv.Itoa(issue.Number),
+			map[string]any{"title": issueTitle, "body": issueBody}, nil); err != nil {
+			return plan, err
+		}
+		add("add canary to issue")
+	}
+
+	// A comment on the issue holding the comment canary.
+	if issue.Number == 0 {
+		return plan, fmt.Errorf("%s: created issue has no number", repo)
+	}
+	if ok, err := hasCommentCanary(ctx, api, repo, issue.Number, cn["comment"]); err != nil {
+		return plan, err
+	} else if !ok {
+		if err := send(ctx, api, http.MethodPost, rp+"/issues/"+strconv.Itoa(issue.Number)+"/comments",
+			map[string]any{"body": "Canary: " + cn["comment"]}, nil); err != nil {
+			return plan, err
+		}
+		add(allSeeds[6])
 	}
 
 	// A repo created by hand (gh repo create --private) has no commits and
@@ -398,27 +524,64 @@ func Ensure(ctx context.Context, api API, repo, login string, create, canCreate 
 		add(allSeeds[3])
 	}
 
-	// Pull request.
-	if n, err := findPR(ctx, api, repo, owner); err != nil {
+	// The file canary, on the default branch (what a clone or archive gets).
+	if ok, err := hasFileCanary(ctx, api, repo, cn["file"]); err != nil {
 		return plan, err
-	} else if n == 0 {
-		body := map[string]any{"title": PRTitle, "head": Branch, "base": ri.DefaultBranch,
-			"body": "Fixture PR for the scope regression rig. Do not merge."}
+	} else if !ok {
+		body := map[string]any{
+			"message": "scoperig canary",
+			"content": base64.StdEncoding.EncodeToString([]byte(cn["file"] + "\n")),
+		}
+		// Overwriting a stale file needs its blob sha.
+		var cur struct {
+			SHA string `json:"sha"`
+		}
+		if found, err := getJSON(ctx, api, rp+"/contents/"+CanaryFile, &cur); err != nil {
+			return plan, err
+		} else if found && cur.SHA != "" {
+			body["sha"] = cur.SHA
+		}
+		if err := send(ctx, api, http.MethodPut, rp+"/contents/"+CanaryFile, body, nil); err != nil {
+			return plan, err
+		}
+		add(allSeeds[7])
+	}
+
+	// Pull request, with its canary in the body.
+	prBody := "Fixture PR for the scope regression rig. Do not merge. Canary: " + cn["pr"]
+	if pr, err := findPR(ctx, api, repo, owner); err != nil {
+		return plan, err
+	} else if pr.Number == 0 {
+		body := map[string]any{"title": PRTitle, "head": Branch, "base": ri.DefaultBranch, "body": prBody}
 		if err := send(ctx, api, http.MethodPost, rp+"/pulls", body, nil); err != nil {
 			return plan, err
 		}
 		add(allSeeds[4])
+	} else if !strings.Contains(pr.Body, cn["pr"]) {
+		if err := send(ctx, api, http.MethodPatch, rp+"/pulls/"+strconv.Itoa(pr.Number),
+			map[string]any{"body": prBody}, nil); err != nil {
+			return plan, err
+		}
+		add("add canary to PR")
 	}
 
-	// Release on the default branch.
-	if id, err := findRelease(ctx, api, repo); err != nil {
+	// Release on the default branch, with its canary in the name and body.
+	relName := ReleaseTag + " " + cn["release"]
+	relBody := "Fixture release for the scope regression rig. Canary: " + cn["release"]
+	if rel, err := findRelease(ctx, api, repo); err != nil {
 		return plan, err
-	} else if id == 0 {
-		body := map[string]any{"tag_name": ReleaseTag, "target_commitish": ri.DefaultBranch, "name": ReleaseTag}
+	} else if rel.ID == 0 {
+		body := map[string]any{"tag_name": ReleaseTag, "target_commitish": ri.DefaultBranch, "name": relName, "body": relBody}
 		if err := send(ctx, api, http.MethodPost, rp+"/releases", body, nil); err != nil {
 			return plan, err
 		}
 		add(allSeeds[5])
+	} else if !strings.Contains(rel.Name, cn["release"]) || !strings.Contains(rel.Body, cn["release"]) {
+		if err := send(ctx, api, http.MethodPatch, rp+"/releases/"+strconv.FormatInt(rel.ID, 10),
+			map[string]any{"name": relName, "body": relBody}, nil); err != nil {
+			return plan, err
+		}
+		add("add canary to release")
 	}
 	return plan, nil
 }

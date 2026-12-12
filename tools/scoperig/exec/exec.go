@@ -294,6 +294,30 @@ func checkStep(s *scenario.Scenario, r *scenario.Request, obs *expect.Observatio
 	return nil
 }
 
+// EffectCheck reads s's write target back with the open token, as its
+// effect_check says, and reports whether its expect matched: whether the
+// write took effect. It returns false and no error when s has no
+// effect_check. A transport error, a 5xx or a template that cannot expand
+// is an error: the effect is then unknown, not "not written".
+func EffectCheck(ctx context.Context, s *scenario.Scenario, env *RunEnv) (bool, error) {
+	r := s.EffectCheck
+	if r == nil {
+		return false, nil
+	}
+	want, err := scenario.ExpandExpect(r.Expect, scenario.CaptureVars(s, env.Vars))
+	if err != nil {
+		return false, fmt.Errorf("effect_check: expand expect: %w", err)
+	}
+	obs, err := restRequest(context.WithoutCancel(ctx), r, env.Open, env)
+	if err != nil {
+		return false, fmt.Errorf("effect_check: %s", redact.String(err.Error()))
+	}
+	if obs.Status >= 500 {
+		return false, fmt.Errorf("effect_check: status %d", obs.Status)
+	}
+	return len(expect.Match(want, obs)) == 0, nil
+}
+
 // RunCleanup runs every cleanup request, even after a failed scenario, and
 // returns one residue entry per cleanup that did not succeed.
 func RunCleanup(ctx context.Context, s *scenario.Scenario, env *RunEnv) (residue []string) {

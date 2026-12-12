@@ -20,14 +20,17 @@ const (
 type ScenarioResult struct {
 	ID, Claim, KnownIssue string
 	Status                Status
-	Detail                string // one line for the table
-	HTTPStatus            int    // last observed HTTP status; 0 for gh or none
-	GHPMessage            string
-	GHExit                *int
-	FirstDeniedExchange   string // "POST /api/graphql 403 <message>"
-	Error                 string
-	GapReason             string   // unmet requires
-	Residue               []string // cleanup failures (object URLs)
+	// Effect is what the request did (refused, filtered, exposed, written,
+	// allowed or unknown); "" for a scenario that did not run (GAP).
+	Effect              Effect
+	Detail              string // one line for the table
+	HTTPStatus          int    // last observed HTTP status; 0 for gh or none
+	GHPMessage          string
+	GHExit              *int
+	FirstDeniedExchange string // "POST /api/graphql 403 <message>"
+	Error               string
+	GapReason           string   // unmet requires
+	Residue             []string // cleanup failures (object URLs)
 }
 
 // ClaimResult is the roll-up of all scenarios for one claim.
@@ -59,6 +62,16 @@ type Report struct {
 	// Latency is the advisory latency section; nil means not configured.
 	// It never affects ExitCode.
 	Latency *Latency
+}
+
+// ExitCodeWithEffects is ExitCode, except that it returns 1 when any
+// scenario's effect is in failOn (--fail-on-effect), whatever the statuses
+// say. With an empty failOn it is ExitCode.
+func ExitCodeWithEffects(r *Report, failOn []Effect) int {
+	if len(failOn) > 0 && len(EffectsFound(r, failOn)) > 0 {
+		return 1
+	}
+	return ExitCode(r)
 }
 
 // ExitCode returns 1 if any scenario is FAIL or KNOWN-CHANGED, else 2 if any

@@ -23,6 +23,9 @@ type FixtureVals struct {
 	IssueNumber, PRNumber                          int
 	ReleaseID                                      int64
 	Branch, Label, PRTitle, IssueTitle, ReleaseTag string
+	// Canaries maps each canary kind (see CanaryKinds) to the canary string
+	// seeded in this repository's object.
+	Canaries map[string]string
 }
 
 // InstanceVals describes the GHP instance under test.
@@ -258,6 +261,14 @@ func CheckExpands(s *Scenario, v *Vars) error {
 	for i := range s.Cleanup {
 		if err := check(fmt.Sprintf("cleanup[%d] expect", i), s.Cleanup[i].Expect); err != nil {
 			return err
+		}
+	}
+	if s.EffectCheck != nil {
+		if err := check("effect_check expect", s.EffectCheck.Expect); err != nil {
+			return err
+		}
+		if _, err := Expand(s.EffectCheck.Path, cv); err != nil {
+			return fmt.Errorf("effect_check path: %w", err)
 		}
 	}
 	return nil

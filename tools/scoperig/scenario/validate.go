@@ -434,6 +434,24 @@ func validateScenario(t *Tree, s *Scenario, base *Vars) []string {
 	for i := range s.Cleanup {
 		checkReq(fmt.Sprintf("cleanup[%d]", i), -1, true, &s.Cleanup[i])
 	}
+	checkGuards(s.Guards, add)
+	if r := s.EffectCheck; r != nil {
+		switch {
+		case s.Kind == "token_api":
+			add("effect_check is not valid for kind token_api")
+		case r.Method != "" && strings.ToUpper(r.Method) != "GET":
+			add("effect_check: method must be GET (a read-back), not %s", r.Method)
+		case r.Path == "":
+			add("effect_check: path is required")
+		case r.Vhost != "" || len(r.Capture) > 0 || r.Body != nil:
+			add("effect_check: only path, headers and expect are allowed")
+		case !hasAssertion(r.Expect):
+			add("effect_check: expect is required and must have at least one assertion")
+		default:
+			// A REST read-back, checked as cleanup is (never GraphQL).
+			checkReq("effect_check", -1, true, r)
+		}
+	}
 	if s.Vhost != "" {
 		switch {
 		case s.Kind != "rest":
@@ -479,6 +497,24 @@ func validateScenario(t *Tree, s *Scenario, base *Vars) []string {
 		checkGraphQL("query", s, -1, q, vm, s.Variables, prof, v, add)
 	}
 	return msgs
+}
+
+// checkGuards validates a scenario's guards: each is "<repo>.<kind>" with a
+// known fixture repository and canary kind, and none is repeated.
+func checkGuards(guards []string, add func(string, ...any)) {
+	seen := map[string]bool{}
+	for _, g := range guards {
+		repo, kind, ok := strings.Cut(g, ".")
+		if !ok || !slices.Contains(CanaryRepos, repo) || !slices.Contains(CanaryKinds, kind) {
+			add("guards: %q must be <repo>.<kind> with repo one of %s and kind one of %s",
+				g, strings.Join(CanaryRepos, ", "), strings.Join(CanaryKinds, ", "))
+			continue
+		}
+		if seen[g] {
+			add("guards: %q is listed twice", g)
+		}
+		seen[g] = true
+	}
 }
 
 // normalisePath unescapes and cleans the path part of p and rejects any

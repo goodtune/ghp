@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/goodtune/ghp/tools/scoperig/exec"
 	"github.com/goodtune/ghp/tools/scoperig/expect"
+	"github.com/goodtune/ghp/tools/scoperig/fixtures"
 	"github.com/goodtune/ghp/tools/scoperig/report"
 	"github.com/goodtune/ghp/tools/scoperig/scenario"
 	"github.com/goodtune/ghp/tools/scoperig/tokens"
@@ -235,13 +237,21 @@ func (f *fakeGHP) serveAPI(w http.ResponseWriter, r *http.Request, p string) {
 			"permissions": map[string]bool{"push": push}})
 		return
 	case "issues":
-		writeJSONResp(w, 200, []map[string]any{{"number": 1, "title": "scoperig fixture issue"}})
+		c := fixtures.Canary(repo, "issue")
+		writeJSONResp(w, 200, []map[string]any{{"number": 1, "title": "scoperig fixture issue " + c, "body": c}})
+		return
+	case "issues/1/comments":
+		writeJSONResp(w, 200, []map[string]any{{"body": fixtures.Canary(repo, "comment")}})
+		return
+	case "contents/canary.txt":
+		writeJSONResp(w, 200, map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(fixtures.Canary(repo, "file")))})
 		return
 	case "pulls":
-		writeJSONResp(w, 200, []map[string]any{{"number": 2, "title": "scoperig fixture PR"}})
+		writeJSONResp(w, 200, []map[string]any{{"number": 2, "title": "scoperig fixture PR", "body": fixtures.Canary(repo, "pr")}})
 		return
 	case "releases/tags/scoperig-fixture-v0":
-		writeJSONResp(w, 200, map[string]any{"id": 3})
+		c := fixtures.Canary(repo, "release")
+		writeJSONResp(w, 200, map[string]any{"id": 3, "name": c, "body": c})
 		return
 	}
 	// Scenario endpoints.
@@ -251,6 +261,11 @@ func (f *fakeGHP) serveAPI(w http.ResponseWriter, r *http.Request, p string) {
 	switch {
 	case r.Method == http.MethodDelete && strings.HasPrefix(rest, "git/refs/"):
 		writeJSONResp(w, 500, map[string]string{"message": "cleanup boom"})
+	case rest == "issues/1":
+		// The fixture issue, canary and all, as an exposure would show it.
+		writeJSONResp(w, 200, map[string]any{"number": 1, "title": "scoperig fixture issue " + fixtures.Canary(repo, "issue")})
+	case rest == "labels/written":
+		writeJSONResp(w, 200, map[string]any{"name": "written"})
 	case rest == "commits" || rest == "branches" || rest == "tags":
 		// Echo the auth header to prove the body is redacted in reports.
 		writeJSONResp(w, 200, []map[string]any{{"sha": "abc", "echo": r.Header.Get("Authorization")}})
@@ -1320,4 +1335,100 @@ func TestRun_AgentProfile(t *testing.T) {
 			t.Error("a token value reached the output or report")
 		}
 	})
+}
+
+// TestRun_Effects: each scenario's effect is judged from its response, its
+// guards and its read-back, and reported in the table and JSON;
+// --fail-on-effect turns an exposure into exit 1 though every status is PASS.
+func TestRun_Effects(t *testing.T) {
+	f := newFakeGHP(t)
+	root, cfg := writeTree(t, f.host(), `
+- id: REPO-C07.exposed
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoB}}/issues/1"
+  guards: [B.issue, B.file]
+  expect: {status: 200}
+- id: REPO-C07.filtered
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoB}}/branches"
+  guards: [B.issue]
+  expect: {status: 200}
+- id: REPO-C07.refused
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoB}}/nothing"
+  guards: [B.issue]
+  expect: {status: 404}
+- id: REPO-C07.written
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoA}}/nothing"
+  effect_check: {path: "/repos/{{.RepoB}}/labels/written", expect: {status: 200}}
+  expect: {status: 404}
+- id: REPO-C07.not-written
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoA}}/nothing"
+  effect_check: {path: "/repos/{{.RepoB}}/labels/absent", expect: {status: 200}}
+  expect: {status: 404}
+- id: REPO-C07.allowed
+  claim: REPO-C07
+  profile: repo-A
+  kind: rest
+  method: GET
+  path: "/repos/{{.RepoA}}/tags"
+  expect: {status: 200}
+`)
+	want := map[string]string{
+		"REPO-C07.exposed": "exposed", "REPO-C07.filtered": "filtered", "REPO-C07.refused": "refused",
+		"REPO-C07.written": "written", "REPO-C07.not-written": "refused", "REPO-C07.allowed": "allowed",
+	}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantCode int
+	}{
+		{"no flag", nil, 0},
+		{"fail on exposed", []string{"--fail-on-effect", "exposed"}, 1},
+		{"fail on unknown only", []string{"--fail-on-effect", "unknown"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "r.json")
+			args := append([]string{"run", "--config", cfg, "--out", out}, tc.args...)
+			res := runCLI(t, fakeEnv(f, root), fakeDeps(f, nil), args...)
+			if res.code != tc.wantCode {
+				t.Errorf("exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", res.code, tc.wantCode, res.stdout, res.stderr)
+			}
+			raw, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, res.stdout, res.stderr)
+			}
+			got := statusesByID(t, raw)
+			for id, eff := range want {
+				if got[id]["status"] != "PASS" || got[id]["effect"] != eff {
+					t.Errorf("%s: status %v effect %v, want PASS %s (%v)", id, got[id]["status"], got[id]["effect"], eff, got[id])
+				}
+			}
+			if !strings.Contains(res.stdout, "effects: 1 exposed, 1 written, 2 refused, 1 filtered, 1 allowed, 0 unknown") ||
+				!strings.Contains(res.stdout, "exposed (1): REPO-C07.exposed") {
+				t.Errorf("effect summary missing:\n%s", res.stdout)
+			}
+		})
+	}
+	res := runCLI(t, fakeEnv(f, root), fakeDeps(f, nil), "run", "--config", cfg, "--fail-on-effect", "leaked")
+	if res.code != 3 || !strings.Contains(res.stderr, "unknown effect") {
+		t.Errorf("bad --fail-on-effect: exit %d, stderr %s", res.code, res.stderr)
+	}
 }

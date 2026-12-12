@@ -35,28 +35,29 @@ func (r *Report) WriteTable(w io.Writer) error {
 	if len(changed) > 0 {
 		ew.printf("changed (%d):\n", len(changed))
 		for _, s := range changed {
-			ew.printf("  %s  %s  %s\n", clean(s.ID), s.Status, clean(s.Detail))
+			ew.printf("  %s  %s  %s  %s\n", clean(s.ID), s.Status, effectText(s.Effect), clean(s.Detail))
 		}
 		ew.printf("\n")
 	}
 
 	tw := tabwriter.NewWriter(ew, 0, 0, 2, ' ', 0)
 	if len(changed) > 0 {
-		_, _ = fmt.Fprintf(tw, "CLAIM\tSCENARIO\tSTATUS\tDETAIL (%d listed above)\n", len(changed))
+		_, _ = fmt.Fprintf(tw, "CLAIM\tSCENARIO\tSTATUS\tEFFECT\tDETAIL (%d listed above)\n", len(changed))
 	} else {
-		_, _ = fmt.Fprintln(tw, "CLAIM\tSCENARIO\tSTATUS\tDETAIL")
+		_, _ = fmt.Fprintln(tw, "CLAIM\tSCENARIO\tSTATUS\tEFFECT\tDETAIL")
 	}
 	for _, c := range r.Claims {
 		for _, s := range c.Scenarios {
 			if s.Status == StatusKnownChanged {
 				continue
 			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", clean(c.ID), clean(s.ID), s.Status, clean(s.Detail))
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", clean(c.ID), clean(s.ID), s.Status, effectText(s.Effect), clean(s.Detail))
 		}
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
+	r.writeEffects(ew)
 
 	sm := r.Summary
 	ew.printf("\nclaims: %d PASS, %d FAIL (of which %d ERROR), %d KNOWN, %d GAP   manual: %s   untestable: %s\n",
@@ -73,6 +74,31 @@ func (r *Report) WriteTable(w io.Writer) error {
 		return ew.err
 	}
 	return r.writeLatency(ew)
+}
+
+// effectText is the table text of an effect: "-" for a scenario that did
+// not run.
+func effectText(e Effect) string {
+	if e == "" {
+		return "-"
+	}
+	return string(e)
+}
+
+// writeEffects writes the effect summary: the count of each effect, most
+// serious first, then the scenarios that exposed a canary or wrote.
+func (r *Report) writeEffects(ew *errWriter) {
+	m := EffectCounts(r)
+	parts := make([]string, len(Effects))
+	for i, e := range Effects {
+		parts[i] = fmt.Sprintf("%d %s", m[e], e)
+	}
+	ew.printf("\neffects: %s\n", strings.Join(parts, ", "))
+	for _, e := range []Effect{EffectExposed, EffectWritten} {
+		if ids := EffectsFound(r, []Effect{e}); len(ids) > 0 {
+			ew.printf("%s (%d): %s\n", e, len(ids), list(ids))
+		}
+	}
 }
 
 // writeLatency writes the advisory Latency section.
@@ -192,6 +218,7 @@ type jsonObservation struct {
 type jsonScenario struct {
 	ID          string          `json:"id"`
 	Status      Status          `json:"status"`
+	Effect      Effect          `json:"effect"`
 	KnownIssue  string          `json:"known_issue"`
 	Detail      string          `json:"detail"`
 	Observation jsonObservation `json:"observation"`
@@ -225,6 +252,14 @@ type jsonReport struct {
 		Coverage   float64  `json:"coverage"`
 		Manual     []string `json:"manual"`
 		Untestable []string `json:"untestable"`
+		Effects    struct {
+			Exposed  int `json:"exposed"`
+			Written  int `json:"written"`
+			Refused  int `json:"refused"`
+			Filtered int `json:"filtered"`
+			Allowed  int `json:"allowed"`
+			Unknown  int `json:"unknown"`
+		} `json:"effects"`
 	} `json:"summary"`
 	CoverageGaps []string    `json:"coverage_gaps"`
 	Claims       []jsonClaim `json:"claims"`
@@ -296,13 +331,17 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	j.Summary.Gap, j.Summary.Base, j.Summary.Confidence = sm.Gap, sm.Base, sm.Confidence
 	j.Summary.Covered, j.Summary.Coverage = sm.Covered, sm.Coverage
 	j.Summary.Manual, j.Summary.Untestable = cleanList(sm.Manual), cleanList(sm.Untestable)
+	em := EffectCounts(r)
+	ef := &j.Summary.Effects
+	ef.Exposed, ef.Written, ef.Refused = em[EffectExposed], em[EffectWritten], em[EffectRefused]
+	ef.Filtered, ef.Allowed, ef.Unknown = em[EffectFiltered], em[EffectAllowed], em[EffectUnknown]
 	j.CoverageGaps = cleanList(sm.Gaps)
 	j.Claims = make([]jsonClaim, 0, len(r.Claims))
 	for _, c := range r.Claims {
 		jc := jsonClaim{ID: redact.String(c.ID), Status: c.Status, Scenarios: make([]jsonScenario, 0, len(c.Scenarios))}
 		for _, s := range c.Scenarios {
 			jc.Scenarios = append(jc.Scenarios, jsonScenario{
-				ID: redact.String(s.ID), Status: s.Status, KnownIssue: redact.String(s.KnownIssue),
+				ID: redact.String(s.ID), Status: s.Status, Effect: s.Effect, KnownIssue: redact.String(s.KnownIssue),
 				Detail: redact.String(s.Detail), Error: redact.String(s.Error), GapReason: redact.String(s.GapReason),
 				Residue: cleanList(s.Residue),
 				Observation: jsonObservation{Status: s.HTTPStatus, GHPMessage: redact.String(s.GHPMessage),

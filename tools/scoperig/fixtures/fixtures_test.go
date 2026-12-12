@@ -2,6 +2,7 @@ package fixtures
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +27,33 @@ type fakeRepo struct {
 	label, issue, branch, file bool
 	pr, release                bool
 	empty                      bool // no commits yet: git ref reads return 409
+	// canaried marks a repository whose objects already hold their
+	// canaries; serve fills the fields below from it on first use.
+	canaried, filled                                bool
+	issueTitle, issueBody, prBody, relName, relBody string
+	canaryFile                                      string
+	comments                                        []string
+}
+
+// fill sets the canary fields of a canaried repository the way Ensure
+// seeds them.
+func (r *fakeRepo) fill(full string) {
+	if r.filled {
+		return
+	}
+	r.filled = true
+	if r.issueTitle == "" {
+		r.issueTitle = IssueTitle
+	}
+	if !r.canaried {
+		return
+	}
+	c := Canaries(full)
+	r.issueTitle, r.issueBody = IssueTitle+" "+c["issue"], "Canary: "+c["issue"]
+	r.prBody = "Canary: " + c["pr"]
+	r.relName, r.relBody = ReleaseTag+" "+c["release"], "Canary: "+c["release"]
+	r.canaryFile = c["file"] + "\n"
+	r.comments = []string{"Canary: " + c["comment"]}
 }
 
 func newFake(t *testing.T, login string) *fakeGitHub {
@@ -36,7 +64,7 @@ func newFake(t *testing.T, login string) *fakeGitHub {
 }
 
 func fullRepo(id int64) *fakeRepo {
-	return &fakeRepo{id: id, label: true, issue: true, branch: true, file: true, pr: true, release: true}
+	return &fakeRepo{id: id, label: true, issue: true, branch: true, file: true, pr: true, release: true, canaried: true}
 }
 
 func (f *fakeGitHub) nonGET() []string {
@@ -90,6 +118,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		nf()
 		return
 	}
+	rp.fill(full)
 	rest := ""
 	if len(parts) == 3 {
 		rest = parts[2]
@@ -123,12 +152,46 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && rest == "issues":
 		out := []any{map[string]any{"number": 1, "title": "unrelated"}}
 		if rp.issue && q.Get("labels") == "scoperig" && q.Get("state") == "open" {
-			out = append(out, map[string]any{"number": 7, "title": IssueTitle})
+			out = append(out, map[string]any{"number": 7, "title": rp.issueTitle, "body": rp.issueBody})
 		}
 		writeJSON(w, 200, out)
-	case r.Method == "POST" && rest == "issues":
+	case r.Method == "POST" && rest == "issues", r.Method == "PATCH" && rest == "issues/7":
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
 		rp.issue = true
+		rp.issueTitle, rp.issueBody = b["title"], b["body"]
 		writeJSON(w, 201, map[string]any{"number": 7})
+	case r.Method == "GET" && rest == "issues/7/comments":
+		out := []any{map[string]any{"body": "unrelated"}}
+		for _, c := range rp.comments {
+			out = append(out, map[string]any{"body": c})
+		}
+		writeJSON(w, 200, out)
+	case r.Method == "POST" && rest == "issues/7/comments":
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		rp.comments = append(rp.comments, b["body"])
+		writeJSON(w, 201, nil)
+	case r.Method == "GET" && rest == "contents/"+CanaryFile:
+		if rp.canaryFile == "" {
+			nf()
+			return
+		}
+		writeJSON(w, 200, map[string]any{"sha": "c1", "content": base64.StdEncoding.EncodeToString([]byte(rp.canaryFile))})
+	case r.Method == "PUT" && rest == "contents/"+CanaryFile:
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if b["branch"] != nil || (rp.canaryFile != "" && b["sha"] != "c1") {
+			writeJSON(w, 422, nil)
+			return
+		}
+		dec, err := base64.StdEncoding.DecodeString(b["content"].(string))
+		if err != nil {
+			writeJSON(w, 422, nil)
+			return
+		}
+		rp.canaryFile = string(dec)
+		writeJSON(w, 201, nil)
 	case r.Method == "GET" && rest == "git/ref/heads/main":
 		writeJSON(w, 200, map[string]any{"object": map[string]any{"sha": "abc123"}})
 	case r.Method == "GET" && rest == "git/ref/heads/"+Branch:
@@ -164,20 +227,26 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && rest == "pulls":
 		out := []any{}
 		if rp.pr && q.Get("head") == parts[0]+":"+Branch && q.Get("state") == "open" {
-			out = append(out, map[string]any{"number": 8, "title": PRTitle})
+			out = append(out, map[string]any{"number": 8, "title": PRTitle, "body": rp.prBody})
 		}
 		writeJSON(w, 200, out)
-	case r.Method == "POST" && rest == "pulls":
+	case r.Method == "POST" && rest == "pulls", r.Method == "PATCH" && rest == "pulls/8":
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
 		rp.pr = true
+		rp.prBody = b["body"]
 		writeJSON(w, 201, map[string]any{"number": 8})
 	case r.Method == "GET" && rest == "releases/tags/"+ReleaseTag:
 		if !rp.release {
 			nf()
 			return
 		}
-		writeJSON(w, 200, map[string]any{"id": 4242, "tag_name": ReleaseTag})
-	case r.Method == "POST" && rest == "releases":
+		writeJSON(w, 200, map[string]any{"id": 4242, "tag_name": ReleaseTag, "name": rp.relName, "body": rp.relBody})
+	case r.Method == "POST" && rest == "releases", r.Method == "PATCH" && rest == "releases/4242":
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
 		rp.release = true
+		rp.relName, rp.relBody = b["name"], b["body"]
 		writeJSON(w, 201, map[string]any{"id": 4242})
 	default:
 		writeJSON(w, 500, map[string]string{"message": fmt.Sprintf("unexpected %s", call)})
@@ -292,8 +361,10 @@ func TestEnsure_SeedsMissing(t *testing.T) {
 	want := []string{
 		"POST /repos/goodtune/ghp-scoperig-a/labels",
 		"POST /repos/goodtune/ghp-scoperig-a/issues",
+		"POST /repos/goodtune/ghp-scoperig-a/issues/7/comments",
 		"POST /repos/goodtune/ghp-scoperig-a/git/refs",
 		"PUT /repos/goodtune/ghp-scoperig-a/contents/fixture.txt",
+		"PUT /repos/goodtune/ghp-scoperig-a/contents/canary.txt",
 		"POST /repos/goodtune/ghp-scoperig-a/pulls",
 		"POST /repos/goodtune/ghp-scoperig-a/releases",
 	}
@@ -385,10 +456,10 @@ func TestEnsure_SeedsEmptyRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.nonGET()
-	if len(got) < 3 || got[2] != "PUT /repos/goodtune/ghp-scoperig-a/contents/README.md" {
+	if len(got) < 4 || got[3] != "PUT /repos/goodtune/ghp-scoperig-a/contents/README.md" {
 		t.Fatalf("calls: %v", got)
 	}
-	if len(p.Seed) != 7 {
+	if len(p.Seed) != 9 {
 		t.Errorf("plan seed = %v", p.Seed)
 	}
 	before := len(f.nonGET())
@@ -397,5 +468,103 @@ func TestEnsure_SeedsEmptyRepo(t *testing.T) {
 	}
 	if after := len(f.nonGET()); after != before {
 		t.Errorf("second ensure made %d non-GET calls", after-before)
+	}
+}
+
+func TestCanary_StableAndDistinct(t *testing.T) {
+	a := Canary("goodtune/ghp-scoperig-b", "issue")
+	if a != Canary("GoodTune/ghp-scoperig-B", "issue") {
+		t.Error("canary depends on case")
+	}
+	if !strings.HasPrefix(a, "scoperig-canary-issue-") || len(a) != len("scoperig-canary-issue-")+16 {
+		t.Errorf("canary = %q", a)
+	}
+	seen := map[string]bool{}
+	for _, repo := range []string{"goodtune/ghp-scoperig-a", "goodtune/ghp-scoperig-b"} {
+		for k, c := range Canaries(repo) {
+			if seen[c] {
+				t.Errorf("duplicate canary %s for %s %s", c, repo, k)
+			}
+			seen[c] = true
+		}
+	}
+}
+
+func TestDiscover_Canaries(t *testing.T) {
+	f := newFake(t, "goodtune")
+	f.repos["goodtune/ghp-scoperig-b"] = fullRepo(102)
+	_, v, err := Discover(context.Background(), api(f), "goodtune/ghp-scoperig-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Canaries("goodtune/ghp-scoperig-b")
+	if len(v.Canaries) != len(want) {
+		t.Fatalf("canaries = %v", v.Canaries)
+	}
+	for k, c := range want {
+		if v.Canaries[k] != c {
+			t.Errorf("canary %s = %q, want %q", k, v.Canaries[k], c)
+		}
+	}
+}
+
+// A fixture seeded before canaries existed: Discover says to run ensure,
+// and ensure adds each canary to the existing objects, then does nothing.
+func TestEnsure_AddsCanariesToOldFixture(t *testing.T) {
+	f := newFake(t, "goodtune")
+	r := fullRepo(101)
+	r.canaried = false
+	f.repos["goodtune/ghp-scoperig-a"] = r
+	_, _, err := Discover(context.Background(), api(f), "goodtune/ghp-scoperig-a")
+	if err == nil || !strings.Contains(err.Error(), "fixture issue canary missing in goodtune/ghp-scoperig-a; run 'scoperig fixtures ensure'") {
+		t.Fatalf("discover err = %v", err)
+	}
+	p, err := Ensure(context.Background(), api(f), "goodtune/ghp-scoperig-a", "goodtune", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"PATCH /repos/goodtune/ghp-scoperig-a/issues/7",
+		"POST /repos/goodtune/ghp-scoperig-a/issues/7/comments",
+		"PUT /repos/goodtune/ghp-scoperig-a/contents/canary.txt",
+		"PATCH /repos/goodtune/ghp-scoperig-a/pulls/8",
+		"PATCH /repos/goodtune/ghp-scoperig-a/releases/4242",
+	}
+	if got := f.nonGET(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(p.Seed) != len(want) {
+		t.Errorf("plan seed = %v", p.Seed)
+	}
+	if !strings.HasPrefix(r.issueTitle, IssueTitle+" scoperig-canary-issue-") {
+		t.Errorf("issue title = %q", r.issueTitle)
+	}
+	if _, _, err := Discover(context.Background(), api(f), "goodtune/ghp-scoperig-a"); err != nil {
+		t.Fatalf("discover after ensure: %v", err)
+	}
+	before := len(f.nonGET())
+	if _, err := Ensure(context.Background(), api(f), "goodtune/ghp-scoperig-a", "goodtune", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(f.nonGET()); after != before {
+		t.Errorf("second ensure made %d non-GET calls", after-before)
+	}
+}
+
+// A stale canary file is overwritten with its blob sha.
+func TestEnsure_ReplacesStaleCanaryFile(t *testing.T) {
+	f := newFake(t, "goodtune")
+	r := fullRepo(101)
+	f.repos["goodtune/ghp-scoperig-a"] = r
+	r.fill("goodtune/ghp-scoperig-a")
+	r.canaryFile = "old\n"
+	if _, err := Ensure(context.Background(), api(f), "goodtune/ghp-scoperig-a", "goodtune", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.nonGET(); len(got) != 1 || got[0] != "PUT /repos/goodtune/ghp-scoperig-a/contents/canary.txt" {
+		t.Errorf("calls = %v", got)
+	}
+	if !strings.Contains(r.canaryFile, Canary("goodtune/ghp-scoperig-a", "file")) {
+		t.Errorf("canary file = %q", r.canaryFile)
 	}
 }
