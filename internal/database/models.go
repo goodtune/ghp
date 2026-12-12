@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/goodtune/ghp/internal/permissions"
@@ -82,10 +83,52 @@ type ProxyToken struct {
 	InstallationID *int64          `json:"installation_id,omitempty"`
 	Repositories   json.RawMessage `json:"repositories"`
 	Scopes         json.RawMessage `json:"scopes"`
-	SessionID      string          `json:"session_id"`
+	// PushRefs restricts which branch refs the token may write (exact refs or
+	// prefixes ending in "*"; see internal/refpolicy). Empty means no push
+	// restriction. It is ghp's alone and is never sent to GitHub.
+	PushRefs  PushRefs   `json:"push_refs"`
+	SessionID string     `json:"session_id"`
 	ExpiresAt *time.Time `json:"expires_at"` // nil means no expiry.
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+}
+
+// PushRefs is a token's push_refs list. It always encodes as a JSON array,
+// "[]" when empty, so that API responses echo the field even when it is unset
+// and issuers can tell that the server applied (or did not apply) it.
+type PushRefs []string
+
+// MarshalJSON encodes a nil PushRefs as [] rather than null.
+func (p PushRefs) MarshalJSON() ([]byte, error) {
+	if p == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]string(p))
+}
+
+// ParsePushRefs decodes a stored push_refs value. An empty string or JSON
+// null decodes to an empty list.
+func ParsePushRefs(data string) (PushRefs, error) {
+	if data == "" || data == "null" {
+		return PushRefs{}, nil
+	}
+	var p []string
+	if err := json.Unmarshal([]byte(data), &p); err != nil {
+		return nil, fmt.Errorf("parsing push_refs: %w", err)
+	}
+	if p == nil {
+		p = []string{}
+	}
+	return PushRefs(p), nil
+}
+
+// encodePushRefs encodes push_refs for storage, "[]" when empty.
+func encodePushRefs(p PushRefs) (string, error) {
+	b, err := p.MarshalJSON()
+	if err != nil {
+		return "", fmt.Errorf("marshaling push_refs: %w", err)
+	}
+	return string(b), nil
 }
 
 // Scopes represents a map of permission to access level.
@@ -324,9 +367,10 @@ type Store interface {
 	ListActiveProxyTokens(ctx context.Context) ([]*ProxyToken, error)
 	RevokeProxyToken(ctx context.Context, id string) error
 	UpdateProxyTokenAppID(ctx context.Context, id string, appID string) error
-	// UpdateProxyTokenScopes updates the repositories and scopes of an existing
-	// proxy token. Returns ErrNotFound if the token does not exist.
-	UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage) error
+	// UpdateProxyTokenScopes updates the repositories, scopes and push_refs of
+	// an existing proxy token in one write. Returns ErrNotFound if the token
+	// does not exist.
+	UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage, pushRefs PushRefs) error
 	// DeleteExpiredProxyTokens hard-deletes proxy tokens that have been
 	// expired or revoked for longer than olderThan.  It returns the number
 	// of rows deleted.  Tokens with no expiry (expires_at IS NULL) are only

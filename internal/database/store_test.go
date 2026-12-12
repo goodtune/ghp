@@ -713,7 +713,19 @@ func testUpdateProxyTokenScopes(t *testing.T, store Store) {
 
 	newRepos := json.RawMessage(`["org/repo1","org/repo2"]`)
 	newScopes := json.RawMessage(`{"contents":"write","pull_requests":"read"}`)
-	if err := store.UpdateProxyTokenScopes(ctx, pt.ID, newRepos, newScopes); err != nil {
+	if len(pt.PushRefs) != 0 {
+		t.Fatalf("new token push_refs = %v, want empty", pt.PushRefs)
+	}
+	first, err := store.GetProxyTokenByHash(ctx, "contract_hash_scopes_001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PushRefs == nil || len(first.PushRefs) != 0 {
+		t.Errorf("stored token without push_refs reads back as %#v, want empty", first.PushRefs)
+	}
+
+	newPushRefs := PushRefs{"refs/heads/agent/1", "refs/heads/agent/*"}
+	if err := store.UpdateProxyTokenScopes(ctx, pt.ID, newRepos, newScopes, newPushRefs); err != nil {
 		t.Fatalf("UpdateProxyTokenScopes: %v", err)
 	}
 
@@ -740,9 +752,12 @@ func testUpdateProxyTokenScopes(t *testing.T, store Store) {
 	if gotScopes["pull_requests"] != "read" {
 		t.Errorf("scopes[pull_requests] = %q, want read", gotScopes["pull_requests"])
 	}
+	if len(got.PushRefs) != 2 || got.PushRefs[0] != "refs/heads/agent/1" || got.PushRefs[1] != "refs/heads/agent/*" {
+		t.Errorf("push_refs = %v, want %v", got.PushRefs, newPushRefs)
+	}
 
 	// Clear to open-scoped (empty arrays/objects).
-	if err := store.UpdateProxyTokenScopes(ctx, pt.ID, json.RawMessage(`[]`), json.RawMessage(`{}`)); err != nil {
+	if err := store.UpdateProxyTokenScopes(ctx, pt.ID, json.RawMessage(`[]`), json.RawMessage(`{}`), nil); err != nil {
 		t.Fatalf("UpdateProxyTokenScopes (clear): %v", err)
 	}
 	got2, err := store.GetProxyTokenByHash(ctx, "contract_hash_scopes_001")
@@ -763,9 +778,32 @@ func testUpdateProxyTokenScopes(t *testing.T, store Store) {
 	if len(clearedScopes) != 0 {
 		t.Errorf("expected empty scopes after clear, got %v", clearedScopes)
 	}
+	if got2.PushRefs == nil || len(got2.PushRefs) != 0 {
+		t.Errorf("expected empty push_refs after clear, got %#v", got2.PushRefs)
+	}
+
+	// push_refs given at creation is stored.
+	withRefs := &ProxyToken{
+		TokenHash:   "contract_hash_scopes_002",
+		TokenPrefix: "ghx_sc2",
+		TokenType:   "agent",
+		UserID:      &user.ID,
+		PushRefs:    PushRefs{"refs/heads/feature"},
+		ExpiresAt:   timePtr(time.Now().Add(24 * time.Hour)),
+	}
+	if err := store.CreateProxyToken(ctx, withRefs); err != nil {
+		t.Fatalf("CreateProxyToken with push_refs: %v", err)
+	}
+	got3, err := store.GetProxyTokenByID(ctx, withRefs.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got3.PushRefs) != 1 || got3.PushRefs[0] != "refs/heads/feature" {
+		t.Errorf("created push_refs = %v, want [refs/heads/feature]", got3.PushRefs)
+	}
 
 	// ErrNotFound for missing token.
-	err = store.UpdateProxyTokenScopes(ctx, "00000000-0000-0000-0000-000000000000", newRepos, newScopes)
+	err = store.UpdateProxyTokenScopes(ctx, "00000000-0000-0000-0000-000000000000", newRepos, newScopes, newPushRefs)
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound for missing token, got: %v", err)
 	}

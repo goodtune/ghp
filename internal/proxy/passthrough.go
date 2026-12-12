@@ -587,17 +587,20 @@ func extractClientToken(r *http.Request) (string, string, func(realToken string)
 }
 
 // tokenScopeInfo holds the parsed repository and permission scopes for a proxy
-// token. A nil/empty slice or map means no restriction for that dimension.
+// token, and its push_refs. A nil/empty slice or map means no restriction for
+// that dimension.
 type tokenScopeInfo struct {
-	Repos  []string
-	Scopes database.Scopes
+	Repos    []string
+	Scopes   database.Scopes
+	PushRefs []string
 }
 
-// isOpenScoped returns true when neither repository nor permission restrictions
-// are set, meaning the token carries the full permissions of the underlying
-// credential without any filtering.
+// isOpenScoped returns true when no repository, permission or push_refs
+// restriction is set, meaning the token carries the full permissions of the
+// underlying credential without any filtering. A token with push_refs is
+// scoped, so deny-by-default applies to it.
 func (si tokenScopeInfo) isOpenScoped() bool {
-	return len(si.Repos) == 0 && len(si.Scopes) == 0
+	return len(si.Repos) == 0 && len(si.Scopes) == 0 && len(si.PushRefs) == 0
 }
 
 // repoAllowed returns true if repo is in the token's repository allowlist.
@@ -627,7 +630,7 @@ func parseScopeInfo(pt *database.ProxyToken) (tokenScopeInfo, error) {
 		return tokenScopeInfo{}, fmt.Errorf("parsing token scopes: %w", err)
 	}
 	storedScopeWarner.warn(scopeWarnLogger(), pt.ID, scopes)
-	return tokenScopeInfo{Repos: repos, Scopes: scopes}, nil
+	return tokenScopeInfo{Repos: repos, Scopes: scopes, PushRefs: pt.PushRefs}, nil
 }
 
 // scopeNameWarner logs a warning the first time a stored token is seen with

@@ -71,7 +71,7 @@ func (m *mockStore) RevokeProxyToken(ctx context.Context, id string) error { pan
 func (m *mockStore) UpdateProxyTokenAppID(ctx context.Context, id string, appID string) error {
 	panic("unexpected")
 }
-func (m *mockStore) UpdateProxyTokenScopes(_ context.Context, _ string, _ json.RawMessage, _ json.RawMessage) error {
+func (m *mockStore) UpdateProxyTokenScopes(_ context.Context, _ string, _ json.RawMessage, _ json.RawMessage, _ database.PushRefs) error {
 	panic("unexpected")
 }
 func (m *mockStore) DeleteExpiredProxyTokens(_ context.Context, _ time.Duration) (int64, error) {

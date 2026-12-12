@@ -966,7 +966,7 @@ func (s *VaultStore) UpdateProxyTokenAppID(ctx context.Context, id string, appID
 	return s.writeProxyToken(ctx, token)
 }
 
-func (s *VaultStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage) error {
+func (s *VaultStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage, pushRefs PushRefs) error {
 	token, err := s.GetProxyTokenByID(ctx, id)
 	if err != nil {
 		return err
@@ -976,6 +976,7 @@ func (s *VaultStore) UpdateProxyTokenScopes(ctx context.Context, id string, repo
 	}
 	token.Repositories = repositories
 	token.Scopes = scopes
+	token.PushRefs = pushRefs
 	return s.writeProxyToken(ctx, token)
 }
 

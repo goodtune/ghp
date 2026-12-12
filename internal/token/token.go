@@ -24,6 +24,7 @@ import (
 
 	"github.com/goodtune/ghp/internal/database"
 	"github.com/goodtune/ghp/internal/permissions"
+	"github.com/goodtune/ghp/internal/refpolicy"
 )
 
 const (
@@ -88,6 +89,7 @@ type CreateRequest struct {
 	Repository     string            // Deprecated: use Repositories instead.
 	Repositories   []string          // Optional — open-scoped (all repos) if empty.
 	Scopes         map[string]string // Optional — open-scoped if empty.
+	PushRefs       []string          // Optional — branch refs the token may write; makes the token scoped.
 	Duration       time.Duration
 	NoExpiry       bool // When true, create a token that never expires. Requires AllowNoExpiry config.
 	SessionID      string
@@ -100,7 +102,8 @@ type CreateResult struct {
 	TokenType    TokenType
 	Repositories []string
 	Scopes       map[string]string
-	ExpiresAt    *time.Time // nil when the token has no expiry.
+	PushRefs     database.PushRefs // Never nil: encodes as [] when unset.
+	ExpiresAt    *time.Time        // nil when the token has no expiry.
 	SessionID    string
 }
 
@@ -162,6 +165,16 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (*CreateResult,
 		return nil, fmt.Errorf("unknown token type %q", tt)
 	}
 
+	// push_refs is optional; when set it is checked here, before anything
+	// is stored, so that every caller gets the same rules.
+	if err := refpolicy.Validate(req.PushRefs); err != nil {
+		return nil, err
+	}
+	pushRefs := database.PushRefs{}
+	if len(req.PushRefs) > 0 {
+		pushRefs = append(pushRefs, req.PushRefs...)
+	}
+
 	// Scopes are optional — an empty map means the token is open-scoped
 	// and carries the full permissions of the underlying credential.
 	if req.NoExpiry {
@@ -219,6 +232,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (*CreateResult,
 		TokenType:    string(tt),
 		Repositories: json.RawMessage(reposJSON),
 		Scopes:       json.RawMessage(scopesJSON),
+		PushRefs:     pushRefs,
 		SessionID:    req.SessionID,
 		ExpiresAt:    expiresAt,
 	}
@@ -249,6 +263,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (*CreateResult,
 		TokenType:    tt,
 		Repositories: repos,
 		Scopes:       req.Scopes,
+		PushRefs:     pushRefs,
 		ExpiresAt:    expiresAt,
 		SessionID:    req.SessionID,
 	}, nil

@@ -230,6 +230,15 @@ var (
 		Help: "Total number of scoped-token REST requests denied because no scope rule matched.",
 	}, []string{"token_type", "method"})
 
+	// PushRefDeniedTotal counts writes refused for push-restricted tokens
+	// (tokens with push_refs, goodtune/ghp#418). path is git, rest or
+	// graphql; reason is one of refpolicy.Reasons. Ref names are not labels
+	// (unbounded input); they go in the refusal's log line.
+	PushRefDeniedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ghp_push_ref_denied_total",
+		Help: "Total number of writes refused by a token's push_refs restriction, by path and reason.",
+	}, []string{"path", "reason"})
+
 	// decisionBuckets covers internal decision-making stages (typically µs–ms)
 	// as well as the upstream_roundtrip stage, which includes the actual GitHub
 	// API call and can easily exceed 1s under load or on slow networks.

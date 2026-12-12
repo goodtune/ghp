@@ -918,12 +918,12 @@
                 el.addEventListener('click', () => revokeToken(el.dataset.revokeToken));
             });
             container.querySelectorAll('[data-edit-token]').forEach(el => {
-                el.addEventListener('click', () => editToken(el.dataset.editToken, el.dataset.tokenRepos, el.dataset.tokenScopes));
+                el.addEventListener('click', () => editToken(el.dataset.editToken, el.dataset.tokenRepos, el.dataset.tokenScopes, el.dataset.tokenPushRefs));
             });
         }
 
         function renderTokenTable(tokens) {
-            let html = '<table><tr><th>Prefix</th><th>Type</th><th>Repositories</th><th>Scopes</th><th>Session</th><th>Status</th><th>Expires</th><th></th></tr>';
+            let html = '<table><tr><th>Prefix</th><th>Type</th><th>Repositories</th><th>Scopes</th><th>Push refs</th><th>Session</th><th>Status</th><th>Expires</th><th></th></tr>';
             for (const t of tokens) {
                 const now = new Date();
                 const expires = t.expires_at ? new Date(t.expires_at) : null;
@@ -936,17 +936,21 @@
                 const repos = (Array.isArray(t.repositories) && t.repositories.length > 0) ? t.repositories.join(', ') : '(open)';
                 const reposJson = JSON.stringify(Array.isArray(t.repositories) ? t.repositories : []);
                 const scopesJson = JSON.stringify((t.scopes && typeof t.scopes === 'object') ? t.scopes : {});
+                const pushRefsList = Array.isArray(t.push_refs) ? t.push_refs : [];
+                const pushRefs = pushRefsList.length > 0 ? pushRefsList.join(', ') : '-';
+                const pushRefsJson = JSON.stringify(pushRefsList);
                 html += '<tr data-token-id="' + esc(t.id) + '">';
                 html += '<td>' + esc(t.token_prefix) + '...</td>';
                 html += '<td>' + esc(t.token_type || 'proxy') + '</td>';
                 html += '<td>' + esc(repos) + '</td>';
                 html += '<td>' + esc(scopes) + '</td>';
+                html += '<td class="token-push-refs">' + esc(pushRefs) + '</td>';
                 html += '<td>' + esc(t.session_id || '-') + '</td>';
                 html += '<td><span class="badge ' + badge + '">' + status + '</span></td>';
                 html += '<td>' + (expires ? expires.toLocaleString() : 'Never') + '</td>';
                 if (status === 'Active') {
                     html += '<td>'
-                        + '<button class="btn btn-secondary" style="margin-right:0.25rem" data-edit-token="' + esc(t.id) + '" data-token-repos="' + esc(reposJson) + '" data-token-scopes="' + esc(scopesJson) + '">Edit</button>'
+                        + '<button class="btn btn-secondary" style="margin-right:0.25rem" data-edit-token="' + esc(t.id) + '" data-token-repos="' + esc(reposJson) + '" data-token-scopes="' + esc(scopesJson) + '" data-token-push-refs="' + esc(pushRefsJson) + '">Edit</button>'
                         + '<button class="btn btn-danger" data-revoke-token="' + esc(t.id) + '">Revoke</button>'
                         + '</td>';
                 } else {
@@ -984,12 +988,51 @@
             return bad.length ? 'Invalid scopes: ' + bad.join('; ') : '';
         }
 
+        // validatePushRefs applies the rules of refpolicy.Validate on the
+        // server (the server stays the authority): at most 32 entries, each
+        // under refs/heads/, at most 255 bytes, an exact ref or a prefix with
+        // a single trailing "*", and git's ref-name rules. Returns an error
+        // message, or '' when every entry is valid.
+        function validatePushRefs(refs) {
+            if (refs.length > 32) return 'Invalid push refs: at most 32 entries are allowed, got ' + refs.length;
+            for (const ref of refs) {
+                const reason = pushRefProblem(ref);
+                if (reason) return 'Invalid push ref "' + ref + '": ' + reason;
+            }
+            return '';
+        }
+
+        function pushRefProblem(ref) {
+            if (new TextEncoder().encode(ref).length > 255) return 'longer than 255 bytes';
+            if (!ref.startsWith('refs/heads/')) return 'must start with refs/heads/';
+            let name = ref;
+            const star = ref.indexOf('*');
+            if (star >= 0) {
+                if (star !== ref.length - 1) return '"*" is allowed only once, as the last character';
+                name = ref.slice(0, star) + 'x';
+            }
+            if (name.length === 'refs/heads/'.length) return 'names no branch';
+            if (name.endsWith('/')) return 'cannot end with "/"';
+            if (name.endsWith('.')) return 'cannot end with "."';
+            if (name.includes('..')) return 'cannot contain ".."';
+            if (name.includes('@{')) return 'cannot contain "@{"';
+            if (/[\x00-\x1f\x7f]/.test(name)) return 'cannot contain control characters';
+            const bad = name.match(/[ ~^:?*\[\\]/);
+            if (bad) return 'cannot contain "' + bad[0] + '"';
+            for (const comp of name.split('/')) {
+                if (comp === '') return 'cannot contain "//"';
+                if (comp.startsWith('.')) return 'no component may begin with "."';
+                if (comp.endsWith('.lock')) return 'no component may end with ".lock"';
+            }
+            return '';
+        }
+
         function sameScopes(a, b) {
             const ka = Object.keys(a), kb = Object.keys(b);
             return ka.length === kb.length && ka.every(k => b[k] === a[k]);
         }
 
-        function editToken(id, reposJson, scopesJson) {
+        function editToken(id, reposJson, scopesJson, pushRefsJson) {
             // Remove any existing edit row.
             const existing = document.getElementById('edit-token-row');
             if (existing) existing.remove();
@@ -997,6 +1040,9 @@
             let currentRepos, currentScopes;
             try { currentRepos = JSON.parse(reposJson); } catch { currentRepos = []; }
             try { currentScopes = JSON.parse(scopesJson); } catch { currentScopes = {}; }
+            let currentPushRefs;
+            try { currentPushRefs = JSON.parse(pushRefsJson || '[]'); } catch { currentPushRefs = []; }
+            if (!Array.isArray(currentPushRefs)) currentPushRefs = [];
 
             const tokenRow = document.querySelector('[data-token-id="' + CSS.escape(id) + '"]');
             if (!tokenRow) return;
@@ -1004,7 +1050,7 @@
             const editRow = document.createElement('tr');
             editRow.id = 'edit-token-row';
             const editCell = document.createElement('td');
-            editCell.colSpan = 8;
+            editCell.colSpan = 9;
             editCell.style.background = '#161b22';
             editCell.style.padding = '1rem';
 
@@ -1012,6 +1058,7 @@
             reposLabel.textContent = 'Repositories (one per line, leave empty for open-scoped)';
             reposLabel.style.cssText = 'display:block;margin-bottom:0.25rem;font-size:0.875rem;color:#8b949e;';
             const reposInput = document.createElement('textarea');
+            reposInput.id = 'edit-token-repos';
             reposInput.rows = 4;
             reposInput.value = currentRepos.join('\n');
             reposInput.placeholder = 'org/repo\norg/another-repo';
@@ -1069,6 +1116,16 @@
                 jsonToggle.textContent = hidden ? 'Hide current scopes as JSON' : 'Show current scopes as JSON';
             });
 
+            const pushRefsLabel = document.createElement('label');
+            pushRefsLabel.textContent = 'Push refs (one per line: refs/heads/name, or a prefix ending in *; leave empty for no push restriction)';
+            pushRefsLabel.style.cssText = 'display:block;margin-bottom:0.25rem;font-size:0.875rem;color:#8b949e;';
+            const pushRefsInput = document.createElement('textarea');
+            pushRefsInput.id = 'edit-token-push-refs';
+            pushRefsInput.rows = 3;
+            pushRefsInput.value = currentPushRefs.join('\n');
+            pushRefsInput.placeholder = 'refs/heads/agent/123-fix\nrefs/heads/agent/*';
+            pushRefsInput.style.cssText = 'width:100%;padding:0.5rem;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;font-size:0.875rem;font-family:monospace;margin-bottom:0.75rem;';
+
             const errMsg = document.createElement('div');
             errMsg.id = 'edit-token-error';
             errMsg.style.cssText = 'color:#f85149;margin-bottom:0.5rem;display:none;';
@@ -1094,6 +1151,17 @@
 
                 const repoLines = reposInput.value.split('\n').map(s => s.trim()).filter(Boolean);
                 const body = { repositories: repoLines };
+                const pushRefLines = pushRefsInput.value.split('\n').map(s => s.trim()).filter(Boolean);
+                const pushRefsErr = validatePushRefs(pushRefLines);
+                if (pushRefsErr) {
+                    errMsg.textContent = pushRefsErr;
+                    errMsg.style.display = 'block';
+                    return;
+                }
+                // Send push_refs only when changed; an absent field is unchanged.
+                if (pushRefLines.length !== currentPushRefs.length || pushRefLines.some((r, i) => r !== currentPushRefs[i])) {
+                    body.push_refs = pushRefLines;
+                }
                 if (clearChk.checked) {
                     body.scopes = {};
                 } else {
@@ -1140,6 +1208,8 @@
             editCell.appendChild(clearLabel);
             editCell.appendChild(jsonToggle);
             editCell.appendChild(jsonView);
+            editCell.appendChild(pushRefsLabel);
+            editCell.appendChild(pushRefsInput);
             editCell.appendChild(errMsg);
             editCell.appendChild(btnRow);
             editRow.appendChild(editCell);

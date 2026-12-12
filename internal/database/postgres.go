@@ -256,32 +256,39 @@ func (s *PostgresStore) CreateProxyToken(ctx context.Context, token *ProxyToken)
 	if err != nil {
 		return fmt.Errorf("marshaling repositories: %w", err)
 	}
+	pushRefsJSON, err := encodePushRefs(token.PushRefs)
+	if err != nil {
+		return err
+	}
 	tokenType := token.TokenType
 	if tokenType == "" {
 		tokenType = DefaultTokenType
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO proxy_tokens (id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		INSERT INTO proxy_tokens (id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, token.ID, token.TokenHash, token.TokenPrefix, tokenType, token.AppID, token.UserID, token.GitHubTokenID,
-		token.InstallationID, string(reposJSON), string(scopesJSON), token.SessionID,
+		token.InstallationID, string(reposJSON), string(scopesJSON), pushRefsJSON, token.SessionID,
 		token.ExpiresAt, now)
 	return err
 }
 
 func scanPostgresProxyToken(scan func(dest ...interface{}) error) (*ProxyToken, error) {
 	t := &ProxyToken{}
-	var scopesStr, reposStr string
+	var scopesStr, reposStr, pushRefsStr string
 	var expiresAt, revokedAt sql.NullTime
 	var appID, userID, githubTokenID sql.NullString
 	var installationID sql.NullInt64
-	err := scan(&t.ID, &t.TokenHash, &t.TokenPrefix, &t.TokenType, &appID, &userID, &githubTokenID, &installationID, &reposStr, &scopesStr,
+	err := scan(&t.ID, &t.TokenHash, &t.TokenPrefix, &t.TokenType, &appID, &userID, &githubTokenID, &installationID, &reposStr, &scopesStr, &pushRefsStr,
 		&t.SessionID, &expiresAt, &revokedAt, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	t.Scopes = json.RawMessage(scopesStr)
 	t.Repositories = json.RawMessage(reposStr)
+	if t.PushRefs, err = ParsePushRefs(pushRefsStr); err != nil {
+		return nil, err
+	}
 	if appID.Valid {
 		t.AppID = &appID.String
 	}
@@ -303,7 +310,7 @@ func scanPostgresProxyToken(scan func(dest ...interface{}) error) (*ProxyToken, 
 	return t, nil
 }
 
-const pgProxyTokenCols = `id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, session_id, expires_at, revoked_at, created_at`
+const pgProxyTokenCols = `id, token_hash, token_prefix, token_type, app_id, user_id, github_token_id, installation_id, repositories, scopes, push_refs, session_id, expires_at, revoked_at, created_at`
 
 func (s *PostgresStore) GetProxyTokenByHash(ctx context.Context, hash string) (*ProxyToken, error) {
 	row := s.db.QueryRowContext(ctx,
@@ -399,10 +406,14 @@ func (s *PostgresStore) UpdateProxyTokenAppID(ctx context.Context, id string, ap
 	return nil
 }
 
-func (s *PostgresStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage) error {
+func (s *PostgresStore) UpdateProxyTokenScopes(ctx context.Context, id string, repositories json.RawMessage, scopes json.RawMessage, pushRefs PushRefs) error {
+	pushRefsJSON, err := encodePushRefs(pushRefs)
+	if err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE proxy_tokens SET repositories = $1, scopes = $2 WHERE id = $3`,
-		string(repositories), string(scopes), id)
+		`UPDATE proxy_tokens SET repositories = $1, scopes = $2, push_refs = $3 WHERE id = $4`,
+		string(repositories), string(scopes), pushRefsJSON, id)
 	if err != nil {
 		return err
 	}
