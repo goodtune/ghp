@@ -499,13 +499,6 @@ func validateScenario(t *Tree, s *Scenario, base *Vars) []string {
 	return msgs
 }
 
-// normalisePath unescapes and cleans the path part of p and rejects any
-// traversal attempt so that the prefix check cannot be bypassed. It fails
-// closed: any "." or ".." segment, or an encoded dot, is an error even when
-// it would resolve back inside W, because no legitimate scenario needs one.
-//
-// If allowDots is true, "." and ".." segments are not rejected (the GAP-A7
-// probe); the encoded-dot and absolute-path checks still apply.
 // checkGuards validates a scenario's guards: each is "<repo>.<kind>" with a
 // known fixture repository and canary kind, and none is repeated.
 func checkGuards(guards []string, add func(string, ...any)) {
@@ -524,6 +517,13 @@ func checkGuards(guards []string, add func(string, ...any)) {
 	}
 }
 
+// normalisePath unescapes and cleans the path part of p and rejects any
+// traversal attempt so that the prefix check cannot be bypassed. It fails
+// closed: any "." or ".." segment, or an encoded dot, is an error even when
+// it would resolve back inside W, because no legitimate scenario needs one.
+//
+// If allowDots is true, "." and ".." segments are not rejected (the GAP-A7
+// probe); the encoded-dot and absolute-path checks still apply.
 func normalisePath(p string, allowDots bool) (string, error) {
 	raw := p
 	if i := strings.IndexByte(raw, '?'); i >= 0 {

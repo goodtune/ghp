@@ -1,8 +1,10 @@
 package report
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/goodtune/ghp/tools/scoperig/expect"
@@ -68,6 +70,32 @@ func pctAll(s string) string {
 		out = append(out, '%', hex[s[i]>>4], hex[s[i]&15])
 	}
 	return string(out)
+}
+
+// The contents and blob APIs return a file base64-encoded and wrapped with
+// "\n" every 60 characters; the canary may sit at any byte alignment.
+func TestContainsCanary_Base64Content(t *testing.T) {
+	for _, prefix := range []string{"", "x", "xy", "line one\n", "a much longer first line of the file\n"} {
+		raw := base64.StdEncoding.EncodeToString([]byte(prefix + testCanary + "\n"))
+		var wrapped strings.Builder
+		for i := 0; i < len(raw); i += 60 {
+			wrapped.WriteString(raw[i:min(i+60, len(raw))])
+			wrapped.WriteString(`\n`)
+		}
+		body := `{"type":"file","encoding":"base64","size":38,"name":"canary.txt","content":"` + wrapped.String() + `"}`
+		o := &expect.Observation{Status: 200, Body: []byte(body)}
+		if got := ClassifyEffect(o, nil, []string{testCanary}, WriteCheck{}); got != EffectExposed {
+			t.Errorf("prefix %q: effect %s, want exposed\n%s", prefix, got, body)
+		}
+		url := base64.URLEncoding.EncodeToString([]byte(prefix + testCanary))
+		if !ContainsCanary(url, []string{testCanary}) {
+			t.Errorf("prefix %q: base64url form not found", prefix)
+		}
+	}
+	other := base64.StdEncoding.EncodeToString([]byte("scoperig-canary-issue-ffffffffffffffff\n"))
+	if ContainsCanary(`{"content":"`+other+`"}`, []string{testCanary}) {
+		t.Error("another canary's base64 matched")
+	}
 }
 
 func TestContainsCanary_IgnoresEmptyAndInvalidEscapes(t *testing.T) {

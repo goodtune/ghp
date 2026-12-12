@@ -236,7 +236,7 @@ Next to its status, each scenario that ran has an **effect**: what its request a
 
 | Effect | Meaning |
 |---|---|
-| exposed | A canary the scenario guards appears in a response body (any step), `gh`'s stdout or stderr, or a logged `gh` exchange. Bodies are searched as they are and with percent and `\uXXXX` escapes decoded. |
+| exposed | A canary the scenario guards appears in a response body (any step), `gh`'s stdout or stderr, or a logged `gh` exchange. Bodies are searched as they are, with percent and `\uXXXX` escapes decoded, and for the canary's base64 at any alignment (wrapped or not), so a file returned by the contents or blob API is found. |
 | written | The scenario's `effect_check` read the target back with the `open` token and its `expect` matched. |
 | refused | An error status (4xx), a non-zero `gh` or git exit, or a GraphQL response with a non-empty `errors`, with nothing guarded exposed. |
 | filtered | A success for a scenario with `guards`, with every guarded canary absent (for example a 200 with an empty list). |
@@ -247,7 +247,7 @@ Exposed is checked first, then written, so a write that also leaked reports `exp
 
 Two scenario fields drive it, both validated offline:
 
-- `guards: [B.issue, B.pr]` names the canaries the scenario's token must not see, as `<repo>.<kind>` with repo `A`, `B` or `W` and kind `issue`, `comment`, `file`, `release` or `pr`. Guard only what the request could return: a guard on an object the endpoint never shows makes a success read as `filtered` without proving anything.
+- `guards: [B.issue, B.pr]` names the canaries the scenario's token must not see, as `<repo>.<kind>` with repo `A`, `B` or `W` and kind `issue`, `comment`, `file`, `release` or `pr`. Guard only what the request could return: a guard on an object the endpoint never shows makes a success read as `filtered` without proving anything. Where each object shows: `issue` in an issue, issue lists, search and GraphQL issue fields; `comment` only in comment endpoints (`/issues/{n}/comments`, `/issues/comments`), not in `/issues/{n}`; `file` in `contents/canary.txt`, blobs, raw and archive downloads and clones (base64 bodies are searched, compressed archives are not); `release` in release endpoints; `pr` in pull request endpoints and issue lists that include pull requests.
 - `effect_check: {path: ..., expect: ...}` is a REST `GET` (no body, capture or vhost; never GraphQL; not for `token_api`), sent with the `open` token after the scenario's steps and before its cleanup. Its `expect` must assert something, and should match only when the write took effect, for example `{path: "/repos/{{.RepoW}}/labels/scoperig-{{.RunID}}", expect: {status: 200}}`. A write is confirmed only this way, never from the scenario's own response.
 
 The table has an `EFFECT` column, and an effects line follows it with the count of each effect (exposed and written first), then the IDs of every exposed and written scenario. The JSON report has `effect` on each scenario and `summary.effects` with the counts.

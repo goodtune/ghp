@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -153,8 +154,39 @@ func CanaryExposed(o *expect.Observation, canaries []string) bool {
 // escape matches one percent escape or one JSON \uXXXX escape.
 var escape = regexp.MustCompile(`%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}`)
 
-// ContainsCanary reports whether s holds any non-empty canary, either as
-// written or once its percent and \uXXXX escapes are decoded.
+// base64Forms returns the base64 (standard and URL alphabets) of c at each
+// of the three byte alignments it can have inside longer encoded content,
+// trimmed to the characters that depend on c alone. Any base64 text that
+// encodes c somewhere holds one of them.
+func base64Forms(c string) []string {
+	var out []string
+	for shift := 0; shift < 3; shift++ {
+		b := append(make([]byte, shift), c...)
+		enc := base64.StdEncoding.EncodeToString(b)
+		start := 0
+		if shift > 0 {
+			start = 4 // the first group mixes padding with c
+		}
+		end := len(b) / 3 * 4 // the last full group within c
+		if end-start < 16 {
+			continue
+		}
+		std := enc[start:end]
+		out = append(out, std)
+		if url := strings.NewReplacer("+", "-", "/", "_").Replace(std); url != std {
+			out = append(out, url)
+		}
+	}
+	return out
+}
+
+// lineBreaks removes the line breaks base64 content is wrapped with: real
+// ones and JSON's escaped "\n" (GitHub's contents API wraps at 60).
+var lineBreaks = strings.NewReplacer("\\n", "", "\\r", "", "\n", "", "\r", "")
+
+// ContainsCanary reports whether s holds any non-empty canary: as written,
+// once its percent and \uXXXX escapes are decoded, or base64-encoded (as
+// the contents and blob APIs return a file), wrapped or not.
 func ContainsCanary(s string, canaries []string) bool {
 	dec := s
 	if strings.ContainsAny(s, `%\`) {
@@ -173,6 +205,17 @@ func ContainsCanary(s string, canaries []string) bool {
 		}
 		if strings.Contains(s, c) || strings.Contains(dec, c) {
 			return true
+		}
+	}
+	unwrapped := lineBreaks.Replace(dec)
+	for _, c := range canaries {
+		if c == "" {
+			continue
+		}
+		for _, f := range base64Forms(c) {
+			if strings.Contains(unwrapped, f) {
+				return true
+			}
 		}
 	}
 	return false

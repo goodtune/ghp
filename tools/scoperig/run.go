@@ -592,6 +592,9 @@ func runScenario(ctx context.Context, s *scenario.Scenario, env *exec.RunEnv, de
 	}
 	if xerr != nil {
 		r := errResult(s, "expand expectations: "+xerr.Error())
+		// The request went out: still read back a write and look for a
+		// canary before cleanup, though the effect is otherwise unknown.
+		r.Effect = scenarioEffect(ctx, s, obs, xerr, env)
 		r.Residue = exec.RunCleanup(ctx, s, env)
 		return r
 	}
