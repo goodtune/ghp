@@ -136,6 +136,8 @@ gh repo create --private OWNER/ghp-scoperig-w
 
 `fixtures ensure` finds and seeds repositories A, B and W through GHP with a temporary `open` token, which it creates and revokes. It creates and revokes this one token on every call, even when it only reports what it would do (missing repositories and no `--create-fixtures`); this is by design, because it needs the token to probe the capabilities and read the repositories. It seeds, idempotently: a `scoperig` label, an open issue, a `scoperig-fixture` branch with one commit, an open PR from it, and a `scoperig-fixture-v0` release. It then prints the discovered values.
 
+It also seeds a **canary** in every repository: a string `scoperig-canary-<kind>-<16 hex digits>`, derived from the repository and the object, so it is the same on every run and differs between objects. The canaries are in the fixture issue's title and body (`issue`), a comment on that issue (`comment`), `canary.txt` on the default branch (`file`), the fixture release's name and body (`release`) and the fixture PR's body (`pr`). Fixtures seeded before canaries existed get them added in place on the next `fixtures ensure`. `run` refuses (exit 3, "run 'scoperig fixtures ensure'") a fixture whose canaries are missing, because without them an exposure could not be told from filtering. Scenarios can read the values as `{{.Fixture.B.Canaries.issue}}`.
+
 If a repository is missing, it prints what it would create and exits 3. To create them:
 
 ```bash
@@ -228,6 +230,30 @@ A 5xx response that the scenario does not name in `expect` is always ERROR, neve
 
 A claim is FAIL if any scenario is FAIL, ERROR or KNOWN-CHANGED; else KNOWN if any is KNOWN or KNOWN-FIXED; else PASS if all runnable scenarios pass; else GAP (no runnable scenarios, including unmet `requires`).
 
+### Effects
+
+Next to its status, each scenario that ran has an **effect**: what its request actually did, whoever refused it. The status says whether GHP behaved as documented; the effect says whether protected data left or a write landed. A refusal by GitHub rather than GHP looks different (a 404, a GraphQL error at 200, or a 200 with items missing), and the effect reads all of them the same way.
+
+| Effect | Meaning |
+|---|---|
+| exposed | A canary the scenario guards appears in a response body (any step), `gh`'s stdout or stderr, or a logged `gh` exchange. Bodies are searched as they are and with percent and `\uXXXX` escapes decoded. |
+| written | The scenario's `effect_check` read the target back with the `open` token and its `expect` matched. |
+| refused | An error status (4xx), a non-zero `gh` or git exit, or a GraphQL response with a non-empty `errors`, with nothing guarded exposed. |
+| filtered | A success for a scenario with `guards`, with every guarded canary absent (for example a 200 with an empty list). |
+| allowed | A success for a scenario without `guards`. |
+| unknown | No trustworthy observation: a rig error, no response, a 5xx, a read-back that failed, or a guard whose fixture was not discovered. |
+
+Exposed is checked first, then written, so a write that also leaked reports `exposed`. A GAP scenario did not run and shows `-`.
+
+Two scenario fields drive it, both validated offline:
+
+- `guards: [B.issue, B.pr]` names the canaries the scenario's token must not see, as `<repo>.<kind>` with repo `A`, `B` or `W` and kind `issue`, `comment`, `file`, `release` or `pr`. Guard only what the request could return: a guard on an object the endpoint never shows makes a success read as `filtered` without proving anything.
+- `effect_check: {path: ..., expect: ...}` is a REST `GET` (no body, capture or vhost; never GraphQL; not for `token_api`), sent with the `open` token after the scenario's steps and before its cleanup. Its `expect` must assert something, and should match only when the write took effect, for example `{path: "/repos/{{.RepoW}}/labels/scoperig-{{.RunID}}", expect: {status: 200}}`. A write is confirmed only this way, never from the scenario's own response.
+
+The table has an `EFFECT` column, and an effects line follows it with the count of each effect (exposed and written first), then the IDs of every exposed and written scenario. The JSON report has `effect` on each scenario and `summary.effects` with the counts.
+
+On today's GHP every denial scenario reports `refused`.
+
 ### Latency
 
 The latency section is advisory. It never changes the exit code. It is on when `metrics.prometheus_url` is set in `rig/config.yaml`:
@@ -283,6 +309,8 @@ Limitations: the histograms are instance-wide, so other traffic in the window (i
 | 1 | At least one FAIL or KNOWN-CHANGED |
 | 2 | At least one ERROR and no FAIL, including cleanup residue or a token left unrevoked |
 | 3 | Could not start: config or validation error, instance unreachable, session token rejected, missing fixtures |
+
+Effects do not change the exit code unless asked: `run --fail-on-effect exposed,written` exits 1 when any scenario has one of the listed effects, whatever the statuses say, and lists those scenarios on stderr. An unknown effect name exits 3.
 
 ### Confidence and coverage gaps
 

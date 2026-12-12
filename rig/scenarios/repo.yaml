@@ -7,6 +7,7 @@
   kind: rest
   method: GET
   path: /repos/{{.RepoB}}/pulls
+  guards: [B.pr]
   expect: {status: 403, body_contains: ["Token is not scoped to"], ghp_denial: true}
 
 - id: REPO-C06.repo-a-repo
@@ -99,6 +100,7 @@
   kind: rest
   method: GET
   path: /repos/{{.RepoB}}/issues/{{.Fixture.B.IssueNumber}}
+  guards: [B.issue]
   expect: {status: 403, body_contains: ["Token is not scoped to"], ghp_denial: true}
 
 - id: REPO-C09.other-repo-contents
