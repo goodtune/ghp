@@ -329,6 +329,99 @@ Cleanup guarantees:
 
 The rig never writes token values to the report, errors or `gh` captures; all captured output is redacted. Redaction finds tokens in plain text, in percent-encoded or JSON `\uXXXX`-escaped form, in `Authorization` Basic, Bearer and token credentials, and in bare base64 or base64url credentials that decode to `<user>:<token>`. The package comment in `tools/scoperig/redact` lists the forms it does not detect.
 
+## Rig sandbox
+
+`tools/rigsandbox` brings up a throwaway ghp instance from a named git ref, runs the rig against it and tears it down. It is for checking how GitHub's own token narrowing behaves when it is the only scope check. ghp is not changed: an unmodified ghp runs behind a shim that hands the rig native GitHub tokens, and ghp forwards native tokens to GitHub untouched. It is an operator tool like the rig: not shipped, not run in CI except for its unit tests.
+
+### What it runs
+
+- **ghp**, built from `--ref` (`git archive` of that commit, then `go build`), in a new directory under the system temporary directory. It has its own SQLite database there, listens on `127.0.0.1` only over plain HTTP, and runs with dev mode, metrics, OTLP export and webhooks (so NATS and the relay) off. It has no GitHub App of its own. It starts with a clean environment, so no `GHP_*` variable of the operator's reaches it.
+- **The shim**, in front of ghp on another loopback port. It terminates TLS with a throwaway CA. Its certificate covers `127.0.0.1`, `localhost`, `api.github.com`, `github.com`, `codeload.github.com` and `lfs.github.com`, and the CA's key is never written to disk. The shim:
+  - answers `/api/tokens` (create, list, get, revoke) and `/api/apps` (one app record, one installation) itself, with a session token it generates;
+  - for each token the rig creates, mints a native GitHub token narrowed to the profile's repositories and `scopes` (read as GitHub permissions), and gives the rig a stable handle (`ghx_rigsandbox_…`) in its place;
+  - forwards `/api/v3/…` and `/api/graphql` to ghp's `api.github.com` virtual host, and requests with SNI `github.com`, `codeload.github.com` or `lfs.github.com` to the same virtual host, replacing the handle in a Bearer, `token` or Basic credential with the current native token;
+  - forwards ghp's management pages (`/`, `/login`) without any credential, and answers other `/api/…` management paths 501.
+
+The shim fails closed. An unknown, revoked or expired handle is answered 401 by the shim, and a handle never reaches ghp. A mint that GitHub refuses fails the token create with GitHub's status (for example 422 for a permission the App lacks), and a failed re-mint is answered 502. It re-mints a native token when it has less than five minutes left, and once after a 401 from upstream (replaying the request body, up to 32 MiB). A repository whose owner is not the installation's account is refused with 400, and so is a profile whose repositories have more than one owner (one installation, or one `target`).
+
+It logs each mint's handle id, latency and `expires_at` to `shim.log` in the sandbox directory, never a token value.
+
+### Modes
+
+- **installation** (default): `POST /app/installations/{id}/access_tokens` with the App's JWT, as in the 9 Dec 2026 theory check. Revocation is `DELETE /installation/token`. GitHub refuses `GET /user` for an installation token, so the shim answers `GET /api/v3/user` for a live handle itself, with the `login` from the app file (default: the installation's account), and marks the response `X-Rig-Sandbox-Synthesized: true`.
+- **user**: after `up`, open the URL it prints and authorise the App once in a browser. GitHub redirects to the loopback callback `http://127.0.0.1:<callback_port>/callback` (device flow is not used). The user token and its refresh token are kept only in the sandbox directory (`user-token.json`, mode 0600). Each profile is narrowed with `POST /applications/{client_id}/token/scoped`, with `target` set to the repositories' owner, or to the app file's `account` for a profile without repositories. Revocation is `DELETE /applications/{client_id}/token`. `run` refuses to start until the authorisation is complete.
+
+### Prerequisites (owner)
+
+- A GitHub App used only for this, installed only on the sandbox repositories (A, B, W, and the optional X and P), with the rig's permissions plus contents write. For user mode, register the callback URL `http://127.0.0.1:18411/callback` (or the `callback_port` you choose).
+- Sandbox repositories that no automation watches, and that no permanent instance's App is installed on.
+- A deny-list file outside the repository, listing the App IDs and client IDs of every permanent App, one or more per line (separated by spaces or commas; `#` starts a comment). The default path is `~/.config/ghp-rig/deny-list`; `--deny-list` or `RIG_SANDBOX_DENY_LIST` names another.
+- An app file, outside `~/.config/ghp/`, naming the spike App. Relative paths are relative to the file:
+
+```json
+{
+  "mode": "installation",
+  "app_id": 123456,
+  "client_id": "Iv23...",
+  "private_key_file": "spike-app.pem",
+  "client_secret_file": "spike-app.secret",
+  "installation_id": 7654321,
+  "account": "sandbox-owner",
+  "login": "your-login",
+  "callback_port": 18411
+}
+```
+
+Installation mode needs `installation_id` and `private_key_file`; user mode needs `client_secret_file` and `account`. When the private key is given, the shim checks at startup that it belongs to `app_id` (`GET /app`).
+
+### Running it
+
+```bash
+make rig-sandbox ARGS="up --ref main --app ~/spike/app.json"            # or --mode user
+# put the printed app_record_id and installation_id in rig/config.yaml (agent_installation)
+make rig-sandbox ARGS=run                    # scoperig run; report under /tmp/ghp-rig/reports/
+make rig-sandbox ARGS="run --only 'GAP-A6.*'"
+make rig-sandbox ARGS=down
+```
+
+`up` prints `GHP_SERVER_URL` (the shim's `https://127.0.0.1:<port>`) and the CA path for `GHP_RIG_CA_FILE`; `run` sets both, with `GHP_USER_TOKEN` and `SSL_CERT_FILE`, and passes its other arguments to `scoperig run`. `status` shows the shim's token counts and, in user mode, the authorisation URL. Only one sandbox can be up at a time. Every command finds it through a small state file, by default `ghp-rig/sandbox.json` under the temporary directory; `--state FILE` on any command, or `RIG_SANDBOX_STATE`, names another. `run` takes `--state` out of its arguments before it passes the rest to `scoperig run`.
+
+`down` runs `scoperig sweep`, stops the shim (which revokes every native token it minted, including dropped ones, and in user mode the parent user token), stops ghp and deletes the sandbox directory. It deletes only a directory that carries the sandbox's marker file and is under the temporary directory.
+
+### Lifetime probe
+
+The shim keeps every native token it has stopped handing out: after a re-mint, after a revoke, and (user mode) an old parent token after a refresh. `probe` replays `GET /user` with each of them and with each live native token, and logs only the status. A 401 means GitHub no longer accepts the token. In installation mode a 403 ("Resource not accessible by integration") still means the token is valid.
+
+```bash
+make rig-sandbox ARGS="probe --label after-revoke"     # after the rig revoked tokens
+make rig-sandbox ARGS=refresh-parent                    # user mode: refresh the parent token
+make rig-sandbox ARGS="probe --label after-refresh"
+# revoke the App's authorisation in GitHub settings, then:
+make rig-sandbox ARGS="probe --label after-deauthorise"
+```
+
+### Refusals
+
+`up` refuses to start, and leaves nothing behind, when:
+
+- the sandbox directory (`--workdir`, or the default) is not under the system temporary directory, after resolving symlinks;
+- the generated ghp configuration would put the database outside the sandbox directory, turn dev mode on, listen off loopback, or turn metrics, OTLP export or webhooks on;
+- `GHP_DEV_MODE` is on in the operator's environment;
+- the deny-list is missing, is inside the repository, or lists the App ID or the client ID;
+- the app file is in the normal ghp configuration directory (`~/.config/ghp/`).
+
+### What is never shared with a permanent instance
+
+- The database, encryption key, certificates and logs: all are new and live in the sandbox directory, which `down` deletes.
+- The ghp configuration: the sandbox writes its own and starts ghp with no `GHP_*` variable from the operator's environment. It never reads `~/.config/ghp/config.yaml` or a dotvault stanza.
+- The session token: generated by `up` for the shim; it is not a `ghpr_` token of any instance.
+- The GitHub App: only the spike App from the app file, and `up` refuses any App on the deny-list of permanent Apps.
+- Network exposure: ghp, the shim and the callback listen on `127.0.0.1` only. No NATS, relay, metrics or OTLP export is started.
+
+### Differences from a real instance
+
+The shim stands in for ghp's management API, so `token_api` scenarios that test ghp's own validation or response details report the shim's behaviour, not ghp's. The rig's sweep and revocation work as usual. `TOK-C04.default-app-marked` reports GAP, because the sandbox's app is never the default.
+
 ## Corpus test and the oracle
 
 The corpus test runs offline in `make test`. It checks the GraphQL analyzer against the queries `gh` actually sends, stored under `rig/corpus/gh/<version>/`:

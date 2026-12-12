@@ -1,4 +1,4 @@
-.PHONY: build test vet vet-cross lint check clean run migrate man scoperig scoperig-validate
+.PHONY: build test vet vet-cross lint check clean run migrate man scoperig scoperig-validate rig-sandbox
 
 # Build configuration
 BINARY  := ghp
@@ -56,3 +56,7 @@ scoperig:
 ## scoperig-validate: offline validation of rig/ scenarios
 scoperig-validate:
 	env -u GHP_SERVER_URL -u GHP_USER_TOKEN go run ./tools/scoperig validate
+
+## rig-sandbox: throwaway ghp instance for the rig (ARGS="up --ref REF --app FILE", ARGS=run, ARGS=down)
+rig-sandbox:
+	scripts/rig-sandbox.sh $(ARGS)
