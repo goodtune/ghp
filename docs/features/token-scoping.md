@@ -240,9 +240,65 @@ Tokens created before this check may still hold an unknown name. GHP does not
 migrate them. They resolve as before, but the unknown entry never satisfies a
 permission check. The server logs one warning per unknown name.
 
+## Push-Restricted Tokens
+
+A token with `contents:write` can write any ref in its repositories: tags,
+the default branch, any branch. A token that only needs to push its own
+working branch can be limited further with `push_refs`, a list of the branch
+refs it may write.
+
+```bash
+ghp token create --type agent --app my-app --installation my-org \
+  --repos my-org/my-repo --scope contents:write,pull_requests:write \
+  --push-ref refs/heads/agent/123-fix-login
+```
+
+Over the API, send `"push_refs": ["refs/heads/agent/123-fix-login"]` when
+creating the token, or in a `PATCH /api/tokens/{id}` (`[]` clears it).
+
+Each entry is either:
+
+- an exact ref, such as `refs/heads/agent/123-fix-login`; or
+- a prefix ending in a single `*`, such as `refs/heads/agent/*`, which matches
+  every ref that starts with the part before the `*`, `/` included.
+
+Every entry must start with `refs/heads/` and pass git's ref-name rules
+(`git check-ref-format`: no `..`, no spaces or control characters, no `@{`,
+no component ending in `.lock`, and so on). An entry may be at most 255 bytes,
+and a token may have at most 32 entries. Anything else is refused with a 400
+that names the entry. So a push-restricted token can never push tags, notes,
+`refs/pull/*` or any other kind of ref.
+
+What it changes:
+
+- Setting `push_refs` makes a token scoped, so [deny by default](#deny-by-default)
+  applies to it even without repository or permission restrictions.
+- The repository's **default branch is always refused**, even when an entry
+  matches it. ghp reads the default branch with the token's own credential
+  and caches it for five minutes; if it cannot be read, the write is refused.
+- Pushes over git, REST ref and contents writes are checked against the list.
+  Tag, release, merge, `update-branch` and repository-dispatch writes are
+  refused, as are GraphQL mutations that write contents or merge.
+- Create, update and force-push of a matching branch are allowed, so an agent
+  can rebase and force-push its own branch. Git LFS uploads keep working.
+- `push_refs` is ghp's alone. It is never sent to GitHub, and the token still
+  needs `contents:write` (and `workflows:write` to change workflow files).
+- Refusals are counted in `ghp_push_ref_denied_total{path, reason}`.
+
+Tokens without `push_refs` behave exactly as before.
+
+### Check the echo
+
+Every token response (create, read, list and update) includes `push_refs`,
+as `[]` when it is unset. A server that predates the field ignores it and
+issues a token that can push anything, without an error. If you depend on the
+restriction, **compare the echoed `push_refs` with what you asked for, and fail
+closed if it differs**: revoke the token and don't use it. `ghp token create
+--push-ref` does this check for you and names the token to revoke.
+
 ## Open-Scoped Tokens
 
-When a token has neither repository nor permission restrictions, it is
+When a token has no repository, permission or push_refs restrictions, it is
 considered "open-scoped." Open-scoped tokens forward all requests directly to
 GitHub using the underlying credential's full permissions. This is useful when
 an agent legitimately needs broad access and scoping would be too restrictive.
