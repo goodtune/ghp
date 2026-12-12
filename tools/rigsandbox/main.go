@@ -22,7 +22,7 @@ const usage = `usage: rigsandbox <command> [flags]
 commands:
   up --ref REF --app FILE [--deny-list FILE] [--mode installation|user]
                       build ghp at REF and start the sandbox
-  run [scoperig run flags]
+  run [--state FILE] [scoperig run flags]
                       run the scope rig against the sandbox
   probe [--label L]   lifetime probe: replay GET /user with every native token
   refresh-parent      user mode: refresh the parent user token

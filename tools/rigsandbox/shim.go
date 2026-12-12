@@ -40,6 +40,10 @@ const (
 // hostsPassed are the virtual hosts forwarded to ghp with their own Host.
 var hostsPassed = map[string]bool{"api.github.com": true, "github.com": true, "codeload.github.com": true, "lfs.github.com": true}
 
+// errRevoked is returned by native for a handle revoked after a request
+// passed lookup; the request is answered 401, as for any revoked handle.
+var errRevoked = errors.New("token revoked")
+
 // handle is one token the rig created through the shim's /api/tokens.
 type handle struct {
 	ID             string
@@ -301,6 +305,10 @@ func (s *shim) forward(w http.ResponseWriter, r *http.Request, vhost, path strin
 				reason = "401"
 			}
 			nat, err := s.native(r.Context(), h, attempt > 0, reason)
+			if errors.Is(err, errRevoked) {
+				writeMsg(w, http.StatusUnauthorized, "Bad credentials")
+				return
+			}
 			if err != nil {
 				writeMsg(w, http.StatusBadGateway, "rig sandbox: mint failed: "+err.Error())
 				return
@@ -357,6 +365,16 @@ func copyFlush(w http.ResponseWriter, r io.Reader) {
 func (s *shim) native(ctx context.Context, h *handle, force bool, reason string) (minted, error) {
 	h.mintMu.Lock()
 	defer h.mintMu.Unlock()
+	// revokeToken sets RevokedAt before it takes mintMu to clear the native
+	// token, so checking here, under mintMu, means a request that passed
+	// lookup just before a revoke neither mints a token for the revoked
+	// handle nor uses the one the revoke is about to drop.
+	s.mu.Lock()
+	revoked := h.RevokedAt != nil
+	s.mu.Unlock()
+	if revoked {
+		return minted{}, errRevoked
+	}
 	cur := h.native
 	if !force && cur.token != "" && (cur.expiresAt.IsZero() || s.now().Add(s.remintMargin).Before(cur.expiresAt)) {
 		return cur, nil

@@ -80,3 +80,26 @@ func TestCheckDenyList(t *testing.T) {
 		t.Error("no deny-list accepted")
 	}
 }
+
+func TestSplitStateFlag(t *testing.T) {
+	t.Setenv("RIG_SANDBOX_STATE", "/default.json")
+	cases := []struct {
+		args      []string
+		state     string
+		remaining []string
+	}{
+		{[]string{"--only", "A*"}, "/default.json", []string{"--only", "A*"}},
+		{[]string{"--state", "/x.json", "--only", "A*"}, "/x.json", []string{"--only", "A*"}},
+		{[]string{"--skip-known", "--state=/y.json"}, "/y.json", []string{"--skip-known"}},
+		{[]string{"-state", "/z.json"}, "/z.json", []string{}},
+	}
+	for _, c := range cases {
+		state, rest, err := splitStateFlag(c.args)
+		if err != nil || state != c.state || strings.Join(rest, " ") != strings.Join(c.remaining, " ") {
+			t.Errorf("%v: %q %v %v", c.args, state, rest, err)
+		}
+	}
+	if _, _, err := splitStateFlag([]string{"--state"}); err == nil {
+		t.Error("--state without a value accepted")
+	}
+}

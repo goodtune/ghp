@@ -291,3 +291,28 @@ func TestParseAuth(t *testing.T) {
 		t.Fatal("no credential")
 	}
 }
+
+// A request that passed lookup before a revoke must not mint a new native
+// token for the revoked handle, and the probe must not show one as live.
+func TestNativeRefusesRevokedHandle(t *testing.T) {
+	r := newShimRig(t)
+	id, tok := r.create(map[string]any{"type": "proxy"})
+	h := r.s.lookup(tok) // the request passed lookup
+	if st, _ := r.do(http.MethodDelete, "", "/api/tokens/"+id, "Bearer "+r.s.session, nil); st != 200 {
+		t.Fatalf("revoke %d", st)
+	}
+	if _, err := r.s.native(context.Background(), h, false, "expiring"); err != errRevoked {
+		t.Fatalf("native after revoke: %v, want errRevoked", err)
+	}
+	if _, err := r.s.native(context.Background(), h, true, "401"); err != errRevoked {
+		t.Fatalf("forced native after revoke: %v, want errRevoked", err)
+	}
+	if r.gh.minted != 1 {
+		t.Fatalf("minted %d, want 1", r.gh.minted)
+	}
+	for _, p := range r.s.probe(context.Background(), "after-revoke") {
+		if p.State == "live" {
+			t.Fatalf("probe shows a live token on a revoked handle: %+v", p)
+		}
+	}
+}

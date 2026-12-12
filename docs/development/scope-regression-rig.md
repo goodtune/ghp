@@ -384,7 +384,7 @@ make rig-sandbox ARGS="run --only 'GAP-A6.*'"
 make rig-sandbox ARGS=down
 ```
 
-`up` prints `GHP_SERVER_URL` (the shim's `https://127.0.0.1:<port>`) and the CA path for `GHP_RIG_CA_FILE`; `run` sets both, with `GHP_USER_TOKEN` and `SSL_CERT_FILE`, and passes its other arguments to `scoperig run`. `status` shows the shim's token counts and, in user mode, the authorisation URL. Only one sandbox can be up at a time.
+`up` prints `GHP_SERVER_URL` (the shim's `https://127.0.0.1:<port>`) and the CA path for `GHP_RIG_CA_FILE`; `run` sets both, with `GHP_USER_TOKEN` and `SSL_CERT_FILE`, and passes its other arguments to `scoperig run`. `status` shows the shim's token counts and, in user mode, the authorisation URL. Only one sandbox can be up at a time. Every command finds it through a small state file, by default `ghp-rig/sandbox.json` under the temporary directory; `--state FILE` on any command, or `RIG_SANDBOX_STATE`, names another. `run` takes `--state` out of its arguments before it passes the rest to `scoperig run`.
 
 `down` runs `scoperig sweep`, stops the shim (which revokes every native token it minted, including dropped ones, and in user mode the parent user token), stops ghp and deletes the sandbox directory. It deletes only a directory that carries the sandbox's marker file and is under the temporary directory.
 

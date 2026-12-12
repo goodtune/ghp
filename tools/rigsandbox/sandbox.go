@@ -816,8 +816,34 @@ func exitCode(err error) int {
 	return 1
 }
 
+// splitStateFlag takes rig-sandbox's own --state flag out of run's
+// arguments, wherever it is, and leaves the rest for scoperig run.
+func splitStateFlag(args []string) (statePath string, rest []string, err error) {
+	statePath = defaultStatePath()
+	rest = []string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--state" || a == "-state":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("--state needs a value")
+			}
+			statePath = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--state=") || strings.HasPrefix(a, "-state="):
+			_, statePath, _ = strings.Cut(a, "=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return statePath, rest, nil
+}
+
 func cmdRun(args []string, stdout, stderr io.Writer) (int, error) {
-	statePath := defaultStatePath()
+	statePath, args, err := splitStateFlag(args)
+	if err != nil {
+		return 2, err
+	}
 	st, err := readPointer(statePath)
 	if err != nil || st.ServerURL == "" {
 		return 1, errors.New("no sandbox is up; run rig-sandbox up first")
