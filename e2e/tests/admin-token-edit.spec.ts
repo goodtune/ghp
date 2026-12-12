@@ -153,7 +153,7 @@ test.describe("Admin - token scope edit", () => {
       body = route.request().postDataJSON();
       await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
     });
-    await page.locator("#edit-token-row textarea").fill("acme/widgets");
+    await page.locator("#edit-token-repos").fill("acme/widgets");
     await page.locator('#edit-token-row button:has-text("Save")').click();
     await expect(page.locator("#edit-token-row")).toHaveCount(0);
     expect(body.repositories).toEqual(["acme/widgets"]);
@@ -182,7 +182,7 @@ test.describe("Admin - token scope edit", () => {
     });
 
     // Repos-only save keeps the stored (deny-all) scopes untouched.
-    await page.locator("#edit-token-row textarea").fill("acme/widgets");
+    await page.locator("#edit-token-repos").fill("acme/widgets");
     await page.locator('#edit-token-row button:has-text("Save")').click();
     await expect(page.locator("#edit-token-row")).toHaveCount(0);
     expect("scopes" in body).toBe(false);
@@ -249,5 +249,52 @@ test.describe("Admin - token scope client-side validation", () => {
     expect(results.empty).toBe("");
     expect(results.alias).toContain('unknown permission "pulls"');
     expect(results.level).toContain('invalid level "admin" for "contents"');
+  });
+
+  test("push refs show in the list and save from the edit row", async ({ page }) => {
+    const id = await createToken(page, `edit-pushrefs-${Date.now()}`, "contents:write");
+    await openEditRow(page, id);
+    await expect(page.locator("#edit-token-push-refs")).toHaveValue("");
+
+    const patch = page.waitForRequest(
+      (r) => r.method() === "PATCH" && r.url().endsWith(`/api/tokens/${id}`)
+    );
+    await page.locator("#edit-token-push-refs").fill("refs/heads/agent/1\nrefs/heads/agent/*");
+    await page.locator('#edit-token-row button:has-text("Save")').click();
+    const body = (await patch).postDataJSON();
+    expect(body.push_refs).toEqual(["refs/heads/agent/1", "refs/heads/agent/*"]);
+    expect("scopes" in body).toBe(false);
+
+    await expect(page.locator("#edit-token-row")).toHaveCount(0);
+    const row = page.locator(`tr[data-token-id="${id}"]`);
+    await expect(row.locator(".token-push-refs")).toHaveText("refs/heads/agent/1, refs/heads/agent/*");
+
+    // Reopened, the row shows the stored refs; clearing sends [].
+    await openEditRow(page, id);
+    await expect(page.locator("#edit-token-push-refs")).toHaveValue("refs/heads/agent/1\nrefs/heads/agent/*");
+    const clear = page.waitForRequest(
+      (r) => r.method() === "PATCH" && r.url().endsWith(`/api/tokens/${id}`)
+    );
+    await page.locator("#edit-token-push-refs").fill("");
+    await page.locator('#edit-token-row button:has-text("Save")').click();
+    expect((await clear).postDataJSON().push_refs).toEqual([]);
+    await expect(page.locator(`tr[data-token-id="${id}"] .token-push-refs`)).toHaveText("-");
+  });
+
+  test("invalid push refs are refused on the client", async ({ page }) => {
+    const id = await createToken(page, `edit-pushrefs-bad-${Date.now()}`, "contents:write");
+    await openEditRow(page, id);
+    let patched = false;
+    await page.route(`**/api/tokens/${id}`, async (route) => {
+      if (route.request().method() === "PATCH") patched = true;
+      return route.fallback();
+    });
+    await page.locator("#edit-token-push-refs").fill("refs/tags/v1");
+    await page.locator('#edit-token-row button:has-text("Save")').click();
+    const err = page.locator("#edit-token-error");
+    await expect(err).toBeVisible();
+    await expect(err).toContainText('Invalid push ref "refs/tags/v1"');
+    expect(patched).toBe(false);
+    await expect(page.locator("#edit-token-row")).toBeVisible();
   });
 });

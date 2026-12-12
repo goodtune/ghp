@@ -236,7 +236,7 @@ func newTokenCmd() *cobra.Command {
 			}
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "ID\tTYPE\tREPOS\tSCOPES\tPUSH REFS\tSESSION\tEXPIRES")
+			fmt.Fprintln(w, "ID\tTYPE\tREPOS\tSCOPES\tPUSH_REFS\tSESSION\tEXPIRES")
 			for _, t := range tokens {
 				id := fmt.Sprint(t["id"])
 				tokenType := fmt.Sprint(t["token_type"])

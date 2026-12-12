@@ -1238,7 +1238,7 @@ func TestTokenListCmd(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected a header line and one data line, got: %q", output)
 	}
-	wantHeader := []string{"ID", "TYPE", "REPOS", "SCOPES", "SESSION", "EXPIRES"}
+	wantHeader := []string{"ID", "TYPE", "REPOS", "SCOPES", "PUSH_REFS", "SESSION", "EXPIRES"}
 	if gotHeader := strings.Fields(lines[0]); !slices.Equal(gotHeader, wantHeader) {
 		t.Errorf("expected header %v, got: %v", wantHeader, gotHeader)
 	}
